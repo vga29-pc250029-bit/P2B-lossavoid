@@ -35,17 +35,6 @@ public class StaffOrderController {
 		return "customer/order-confirm";
 	}
 
-	// 在庫画面を開く
-	@GetMapping("/admin/stock")
-	public String stock() {
-		return "customer/stock";
-	}
-
-	// アレルギー情報を表示する
-	@GetMapping("/admin/allergens")
-	public String allergens() {
-		return "customer/allergens";
-	}
 
 	// スタッフの確認画面を開く
 	@GetMapping("/admin/staff/confirm")
