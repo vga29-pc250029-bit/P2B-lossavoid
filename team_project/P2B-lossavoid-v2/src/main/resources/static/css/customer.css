@@ -60,11 +60,8 @@
             justify-content: center;
             font-size: 1.3rem;
             font-weight: bold;
-<<<<<<< HEAD
-            color: #ffa700;
-=======
+
             color: #ff7800;
->>>>>>> 122610856537790159904ecc4c9d3a05694718d4
             background: white;
         }
         .qty-btn:active { background: #e8f5e9; }
@@ -142,7 +139,7 @@
             background-size: 16px;
             outline: none;
         }
-        #search-input:focus { border-color: #2d8c3c; background-color: white; }
+        #search-input:focus { border-color: #00ffff; background-color: white; }
 
         /* ---- Menu grid ---- */
         #menu-scroll { flex: 1; overflow-y: auto; padding: 10px; -webkit-overflow-scrolling: touch; }
