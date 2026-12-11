@@ -9,7 +9,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
-import jakarta.validation.Valid;
 import jp.co.lossvoid.bean.StaffDto;
 import jp.co.lossvoid.form.StaffRequest;
 import jp.co.lossvoid.repository.StaffRepository;
@@ -34,7 +33,7 @@ public class StaffService {
     }
 
     // 新しいスタッフを登録する
-    public StaffDto createStaff(@Valid StaffRequest request) {
+    public StaffDto createStaff(StaffRequest request) {
         StaffDto staff = normalize(request);
         try {
             staffRepository.create(staff);
@@ -46,7 +45,7 @@ public class StaffService {
 
     // スタッフの情報を更新する
     // 従業員コードは大文字にして使う
-    public StaffDto updateStaff(String code, @Valid StaffRequest request) {
+    public StaffDto updateStaff(String code,StaffRequest request) {
         String normalizedCode = normalizeCode(code);
         StaffDto staff = new StaffDto(
             normalizedCode,
