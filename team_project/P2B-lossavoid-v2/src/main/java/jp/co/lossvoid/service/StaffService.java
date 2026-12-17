@@ -17,7 +17,7 @@ import jp.co.lossvoid.repository.StaffRepository;
 /**
  * スタッフの登録、更新、削除を行う。
  * 入力された情報も確認する。
- */
+ */ 
 @org.springframework.stereotype.Service
 public class StaffService {
 
