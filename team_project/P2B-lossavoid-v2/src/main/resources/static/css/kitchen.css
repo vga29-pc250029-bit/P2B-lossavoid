@@ -468,7 +468,24 @@ button, select { font-family: inherit; }
     border-bottom: 1px solid #ced4da;
     background: #f8f9fa;
 }
+/* ログアウトボタン */
+.btn-logout {
+    background: #dc3545;
+    color: white;
+    border: none;
+    padding: 9px 18px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: 0.2s;
+}
 
+.btn-logout:hover {
+    background: #b02a37;
+    transform: translateY(-1px);
+
+}
 .served-filters label { font-size: 15px; font-weight: 800; }
 .served-filters select { margin-left: 5px; padding: 5px 7px; border: 1px solid #868e96; background: white; }
 .served-filters #served-count { margin-left: auto; color: #495057; font-weight: 800; }
