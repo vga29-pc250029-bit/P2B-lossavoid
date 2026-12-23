@@ -24,7 +24,9 @@
         workGroupMaxTickets: 5,
         // 店舗教材の作業順を、同時刻表示だけでなく実際の着手順にも反映する。
         // 各工程の食材準備は並行できるため、ウェーブ間は短い5秒間隔とする。
-        workWaveGapSeconds: 5
+        workWaveGapSeconds: 5,
+        // 同じ伝票の下段前菜は、ピザより先に食べ始められるよう完成順も保証する。
+        starterBeforePizzaGapSeconds: 30
     };
 
     // 調理時間_タイムテーブル.xlsx の投入/取出し時刻。手作業は時間未計測。
@@ -89,6 +91,7 @@
     const PIZZA_BREAD_CODES = new Set([
         "2203", "2204", "2206", "2208", "3110", "3111", "3112", "3114", "3214"
     ]);
+    const PIZZA_CODES = new Set(["2203", "2204", "2206", "2208"]);
     const SALAD_TOPPINGS = new Map([["1202", "小エビ"], ["1205", "わかめ"], ["1209", "チキン"]]);
     const PHASE_LABELS = {
         PREP: "準備", TOPPING: "盛付", DRESSING: "ドレッシング", FINISH: "仕上げ",
@@ -120,7 +123,7 @@
     // 実測値が揃うまでは、工程の複雑さに応じて10〜20秒の範囲で扱う。
     function preparationLeadSeconds(item, recipe) {
         const code = normalizeCode(item);
-        if (code === "SYS_CHICKEN" || DORIA_CODES.has(code) || PIZZA_BREAD_CODES.has(code) ||
+        if (LONG_MEAT_CODES.has(code) || DORIA_CODES.has(code) || PIZZA_BREAD_CODES.has(code) ||
             UPPER_TWO_PASS_MEAT_CODES.has(code) || code === "2418") return 20;
         if (String(recipe.resource || "").startsWith("OVEN_")) return 15;
         return 10;
@@ -218,14 +221,9 @@
                 instruction: "下段投入 → 6分焼成 → 上段へ移動 → 3分焼成 → 焼成状態を確認"
             }, [
                 { id: "prepare", phase: "PREP", instruction: "焼成チキンを焼成容器にのせる" },
-                { id: "lower-in", phase: "IN", instruction: "下段オーブンへ入れる" },
-                { id: "lower-heat", phase: "HEAT", instruction: "下段オーブンで1周加熱する", durationSeconds: 360 },
-                { id: "lower-out", phase: "OUT", instruction: "下段オーブンから取り出す" },
-                { id: "upper-in", phase: "IN", instruction: "取り出してすぐ上段オーブンへ入れる" },
-                { id: "upper-heat", phase: "HEAT", instruction: "上段オーブンで1周加熱する", durationSeconds: 180 },
-                { id: "upper-out", phase: "OUT", instruction: "上段オーブンから取り出す" },
-                { id: "finish", phase: "FINISH", instruction: "焼成状態を確認する" },
-                { id: "serve", phase: "SERVE", instruction: "焼成済み在庫へ補充する" }
+                { id: "lower-cycle", phase: "HEAT", instruction: "下段へ投入 → 6分焼成 → 取り出す", durationSeconds: 360 },
+                { id: "upper-cycle", phase: "HEAT", instruction: "すぐ上段へ移動 → 3分焼成 → 取り出す", durationSeconds: 180 },
+                { id: "finish-stock", phase: "FINISH", instruction: "焼成状態を確認し、焼成済み在庫へ補充する" }
             ]);
         }
         const entry = OVEN_TIMETABLE[code];
@@ -248,8 +246,16 @@
                 { id: "oven-out-2", phase: "OUT", instruction: "オーブンから取り出す" }
             );
         }
-        if (entry.finish) steps.push({ id: "finish", phase: "FINISH", instruction: entry.finish });
-        steps.push({ id: "serve", phase: "SERVE", instruction: "提供する" });
+        if (code === "2402" || code === "2404") {
+            steps.splice(0, steps.length,
+                { id: "prepare", phase: "PREP", instruction: entry.prep },
+                { id: "oven-cycle", phase: "HEAT", instruction: `${ovenName}へ投入 → 3分焼成 → 取り出す`, durationSeconds: 180 },
+                { id: "finish-serve", phase: "FINISH", instruction: `${entry.finish} → 提供する` }
+            );
+        } else {
+            if (entry.finish) steps.push({ id: "finish", phase: "FINISH", instruction: entry.finish });
+            steps.push({ id: "serve", phase: "SERVE", instruction: "提供する" });
+        }
         const singlePassLabel = `${Math.floor(entry.seconds / 60)}:${String(entry.seconds % 60).padStart(2, "0")}`;
         const timeLabel = passes === 2 ? "3:00×2＋中間0:30" : singlePassLabel;
         return withSteps({
@@ -470,6 +476,22 @@
         return { sequence: 0, label: "別設備で並行", parallel: true };
     }
 
+    // 公式クックメソッドの大分類。専用設備の料理はオーブン順を待たず並行し、
+    // オーブン料理は「6分もの → 上段2周 → 上段1周」の順で着手する。
+    function officialCookMethod(item, recipe = item.recipe?.resource ? item.recipe : resolveRecipe(item)) {
+        const code = normalizeCode(item);
+        if (!String(recipe.resource || "").startsWith("OVEN_")) {
+            return { sequence: 0, label: "別設備で並行", parallel: true };
+        }
+        if (LONG_MEAT_CODES.has(code) || recipe.resource === "OVEN_LOWER" || recipe.resource === "OVEN_CHAIN") {
+            return { sequence: 1, label: "6分もの", parallel: false };
+        }
+        if (recipe.resource === "OVEN_UPPER" && Number(recipe.passes) > 1) {
+            return { sequence: 2, label: "上段2周", parallel: false };
+        }
+        return { sequence: 3, label: "上段1周", parallel: false };
+    }
+
     function workPriority(item, recipe = item.recipe?.resource ? item.recipe : resolveRecipe(item)) {
         return cookingStage(item, recipe).sequence;
     }
@@ -501,10 +523,13 @@
         const aOverdue = a._slackSeconds < 0 ? 0 : 1;
         const bOverdue = b._slackSeconds < 0 ? 0 : 1;
         if (aOverdue !== bOverdue) return aOverdue - bOverdue;
+        if (a._officialMethod.sequence !== b._officialMethod.sequence) {
+            return a._officialMethod.sequence - b._officialMethod.sequence;
+        }
+        if (a._workPriority !== b._workPriority) return a._workPriority - b._workPriority;
         if (a._workGroupNumber !== b._workGroupNumber) {
             return a._workGroupNumber - b._workGroupNumber;
         }
-        if (a._workPriority !== b._workPriority) return a._workPriority - b._workPriority;
         if (a._priorityStrategy === "short-ticket" && b._priorityStrategy === "short-ticket" &&
             a._recipe.resource === b._recipe.resource && a._ticketWorkSeconds !== b._ticketWorkSeconds) {
             return a._ticketWorkSeconds - b._ticketWorkSeconds;
@@ -538,6 +563,7 @@
                 _arrivalMode: settings.orderingStrategy === "arrival",
                 _recipe: recipe,
                 _prepLeadSeconds: prepLeadSeconds,
+                _officialMethod: officialCookMethod(item, recipe),
                 _workPriority: workPriority(item, recipe),
                 _createdAtMs: Number(item.createdAtMs) || nowMs,
                 _table: String(item.table ?? "--"),
@@ -604,36 +630,30 @@
             settings.workGroupMaxTickets
         );
 
-        // 各作業組に実在するウェーブだけを詰めて並べる。例えば1・3・6だけなら
-        // 1番目、2番目、3番目として開始し、存在しない工程の待ち時間は作らない。
-        const waveProfileByGroup = new Map();
-        for (const task of enriched) {
-            const workGroup = workGroups.get(task._episode) || { number: 1 };
-            const wave = cookingWave(task, task._recipe);
-            if (wave.parallel) continue;
-            if (!waveProfileByGroup.has(workGroup.number)) {
-                waveProfileByGroup.set(workGroup.number, { sequences: new Set(), prepLeadBySequence: new Map() });
-            }
-            const profile = waveProfileByGroup.get(workGroup.number);
-            profile.sequences.add(wave.sequence);
-            profile.prepLeadBySequence.set(wave.sequence,
-                Math.max(profile.prepLeadBySequence.get(wave.sequence) || 0, task._prepLeadSeconds));
-        }
-        for (const profile of waveProfileByGroup.values()) {
-            const sequences = [...profile.sequences].sort((a, b) => a - b);
-            profile.rankBySequence = new Map(sequences.map((sequence, index) => [sequence, index]));
-            profile.baseLeadSeconds = profile.prepLeadBySequence.get(sequences[0]) || 0;
-        }
+        // 全伝票で実在する公式区分だけを詰める。作業組が違っても後段の料理が
+        // 先行区分を追い越さず、存在しない区分の待ち時間は作らない。
+        const officialSequences = [...new Set(enriched
+            .filter(task => !task._officialMethod.parallel)
+            .map(task => task._officialMethod.sequence))].sort((a, b) => a - b);
+        const officialRankBySequence = new Map(officialSequences.map((sequence, index) => [sequence, index]));
+        const firstOfficialSequence = officialSequences[0];
+        const officialBaseLeadSeconds = firstOfficialSequence == null ? 0 : Math.max(
+            ...enriched
+                .filter(task => task._officialMethod.sequence === firstOfficialSequence)
+                .map(task => task._prepLeadSeconds)
+        );
 
         return enriched.map(task => {
             const stage = cookingStage(task, task._recipe);
             const wave = cookingWave(task, task._recipe);
+            const officialMethod = task._officialMethod;
             const workGroup = workGroups.get(task._episode) || { number: 1, ticketCount: 1, totalGroups: 1 };
-            const waveProfile = waveProfileByGroup.get(workGroup.number);
-            const waveRank = wave.parallel ? 0 : (waveProfile?.rankBySequence.get(wave.sequence) ?? 0);
-            const waveLaunchSeconds = wave.parallel || settings.orderingStrategy === "arrival" ? task._prepLeadSeconds :
+            const waveRank = officialMethod.parallel ? 0 :
+                (officialRankBySequence.get(officialMethod.sequence) ?? 0);
+            const waveLaunchSeconds = officialMethod.parallel || settings.orderingStrategy === "arrival" ?
+                task._prepLeadSeconds :
                 Math.max(task._prepLeadSeconds,
-                    (waveProfile?.baseLeadSeconds || task._prepLeadSeconds) +
+                    officialBaseLeadSeconds +
                         waveRank * settings.workWaveGapSeconds);
             const earlySnack = earlySnackByEpisode.get(task._episode) === task;
             const hasStarter = earlySnackByEpisode.has(task._episode);
@@ -666,6 +686,7 @@
             return {
                 ...task,
                 _earlySnack: earlySnack,
+                _officialMethod: officialMethod,
                 _cookingStage: stage,
                 _cookingWave: wave,
                 _workWaveRank: waveRank,
@@ -719,6 +740,12 @@
         const legacy = settings.tableTargetFinishSeconds;
         const legacyValue = legacy instanceof Map ? legacy.get(task._table) : legacy?.[task._table];
         return Number.isFinite(Number(legacyValue)) ? Math.max(0, Number(legacyValue)) : 0;
+    }
+
+    function lockedStarterFinishSeconds(settings, task) {
+        const finishes = settings.episodeStarterFinishSeconds;
+        const value = finishes instanceof Map ? finishes.get(task._episode) : finishes?.[task._episode];
+        return Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
     }
 
     // 既に投入された枠を予約として読み込み、左右の容量と投入間隔に矛盾がある予約は拒否する。
@@ -1268,6 +1295,31 @@
             }
 
             const spread = synchronizationSpread(scheduled);
+            const starterFinishByEpisode = new Map();
+            for (const task of tasks) {
+                const lockedFinish = lockedStarterFinishSeconds(settings, task);
+                if (lockedFinish <= 0) continue;
+                starterFinishByEpisode.set(
+                    task._episode,
+                    Math.max(starterFinishByEpisode.get(task._episode) || 0, lockedFinish)
+                );
+            }
+            for (const task of scheduled) {
+                if (!LOWER_STARTER_CODES.has(normalizeCode(task))) continue;
+                starterFinishByEpisode.set(
+                    task._episode,
+                    Math.max(starterFinishByEpisode.get(task._episode) || 0, task.scheduleFinishSeconds)
+                );
+            }
+            const courseStartFloor = task => {
+                if (!PIZZA_CODES.has(normalizeCode(task))) return 0;
+                const starterFinish = starterFinishByEpisode.get(task._episode) || 0;
+                if (starterFinish <= 0) return 0;
+                return Math.max(
+                    0,
+                    starterFinish + settings.starterBeforePizzaGapSeconds - task._recipe.durationSeconds
+                );
+            };
             const requiredShift = task => {
                 if (task._earlySnack) return 0;
                 if (task._desiredStartSeconds >= task._maxSynchronizationStartSeconds - 1e-9) return 0;
@@ -1278,7 +1330,12 @@
                     (resourceTargets.get(groupKey) || 0);
             };
             const maximumRequiredShift = Math.max(0, ...tasks.map(requiredShift));
+            const maximumCourseShift = Math.max(
+                0,
+                ...tasks.map(task => courseStartFloor(task) - task._desiredStartSeconds)
+            );
             if (tasks.length >= largeBacklogThreshold &&
+                maximumCourseShift <= 1e-9 &&
                 maximumRequiredShift > 0 && maximumRequiredShift <= syncToleranceSeconds) {
                 return {
                     scheduled,
@@ -1293,6 +1350,13 @@
 
             let changed = false;
             for (const task of tasks) {
+                const minimumCourseStart = courseStartFloor(task);
+                if (minimumCourseStart > task._desiredStartSeconds + 1e-9) {
+                    // コース順は同期待機上限より強い制約。前菜の完成後にピザを完成させる。
+                    task._desiredStartSeconds = minimumCourseStart;
+                    task._courseNotBeforeSeconds = minimumCourseStart;
+                    changed = true;
+                }
                 const difference = requiredShift(task);
                 if (difference > 1e-9) {
                     const actualStartSeconds = scheduledByInput.get(task._inputIndex)
@@ -1395,9 +1459,13 @@
         });
 
         const baseline = planWaitMetrics(arrivalBaseline);
+        const firstBiteGuardSeconds = Math.max(
+            baseline.first,
+            (Number(options.firstBiteTargetMinutes) || DEFAULTS.firstBiteTargetMinutes) * 60 + 15
+        );
         const feasible = candidates.filter(({ metrics }) =>
             metrics.last <= baseline.last + 1e-9 &&
-            metrics.first <= baseline.first + 120 &&
+            metrics.first <= firstBiteGuardSeconds &&
             metrics.p95 <= baseline.p95 + 60 &&
             metrics.worst <= baseline.worst + 120);
         feasible.sort((a, b) =>
@@ -1414,7 +1482,8 @@
                 planPolicy: `adaptive-${selected.name}`,
                 adaptiveCandidates: candidates.length,
                 adaptiveMeanFirstSeconds: Math.round(selected.metrics.first),
-                adaptiveMeanLastSeconds: Math.round(selected.metrics.last)
+                adaptiveMeanLastSeconds: Math.round(selected.metrics.last),
+                adaptiveFirstBiteGuardSeconds: Math.round(firstBiteGuardSeconds)
             }
         };
     }
@@ -1427,7 +1496,7 @@
                 exact: true,
                 score: 0,
                 evaluatedTransitions: 0,
-                model: "resource-slot-v7",
+                model: "resource-slot-v8",
                 firstDishSecondsByOrder: {},
                 lastDishSecondsByOrder: {},
                 syncSpreadSeconds: 0,
@@ -1474,6 +1543,9 @@
         );
         settings.workWaveGapSeconds = Number.isFinite(Number(settings.workWaveGapSeconds)) ?
             Math.max(0, Math.min(30, Number(settings.workWaveGapSeconds))) : DEFAULTS.workWaveGapSeconds;
+        settings.starterBeforePizzaGapSeconds = Number.isFinite(Number(settings.starterBeforePizzaGapSeconds)) ?
+            Math.max(0, Math.min(300, Number(settings.starterBeforePizzaGapSeconds))) :
+            DEFAULTS.starterBeforePizzaGapSeconds;
         const nowMs = Number(options.nowMs) || Date.now();
         const tasks = prepare(items, nowMs, settings);
         let synchronized;
@@ -1540,6 +1612,7 @@
             ...items[task._inputIndex],
             sequence: index + 1,
             recipe: { ...task._recipe },
+            officialCookMethod: { ...task._officialMethod },
             workPriority: task._workPriority,
             cookingStage: { ...task._cookingStage },
             cookingWave: { ...task._cookingWave },
@@ -1550,6 +1623,7 @@
             workGroupTotal: task._workGroupTotal,
             earlySnack: task._earlySnack,
             preparationLeadSeconds: task._preparationLeadSeconds,
+            courseNotBeforeSeconds: Math.round((task._courseNotBeforeSeconds || 0) * 1000) / 1000,
             episodeSyncAlignment: task._episodeSyncAlignment,
             scheduleStartSeconds: Math.round(task.scheduleStartSeconds * 1000) / 1000,
             scheduleFinishSeconds: Math.round(task.scheduleFinishSeconds * 1000) / 1000,
@@ -1584,7 +1658,7 @@
             exact: synchronized.converged,
             score,
             evaluatedTransitions,
-            model: "resource-slot-v7",
+            model: "resource-slot-v8",
             firstDishSecondsByOrder,
             lastDishSecondsByOrder,
             syncSpreadSeconds: Math.round(synchronized.spread.maximum),
@@ -1605,6 +1679,8 @@
                 starterSyncAlignment: settings.starterSyncAlignment,
                 sideSyncAlignment: settings.sideSyncAlignment,
                 maxSynchronizationHoldSeconds: settings.maxSynchronizationHoldSeconds,
+                cookMethodPolicy: "official-6min-then-upper-two-pass-then-upper-one-pass",
+                tableSyncPolicy: `bounded-${settings.maxSynchronizationHoldSeconds}-seconds`,
                 planPolicy,
                 upperFeedSeconds: settings.upperFeedSeconds,
                 lowerFeedSeconds: settings.lowerFeedSeconds,
@@ -1612,6 +1688,7 @@
                 workGroupMinTickets: settings.workGroupMinTickets,
                 workGroupMaxTickets: settings.workGroupMaxTickets,
                 workWaveGapSeconds: settings.workWaveGapSeconds,
+                starterBeforePizzaGapSeconds: settings.starterBeforePizzaGapSeconds,
                 workGroupCount: Math.max(...resultItems.map(item => Number(item.workGroupTotal) || 1)),
                 episodePriorityPolicy: settings.orderingStrategy === "arrival" ?
                     "arrival-order" : (settings.priorityStrategy === "short-ticket" ?
@@ -1639,6 +1716,6 @@
 
     return {
         scheduleKitchenItems, resolveRecipe, episodeKey, workPriority,
-        cookingStage, cookingWave, assignWorkGroups
+        cookingStage, cookingWave, officialCookMethod, assignWorkGroups
     };
 });

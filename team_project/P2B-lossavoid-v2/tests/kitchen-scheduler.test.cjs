@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { performance } = require('node:perf_hooks');
 const {
-    resolveRecipe, scheduleKitchenItems, episodeKey, workPriority, cookingStage, cookingWave, assignWorkGroups
+    resolveRecipe, scheduleKitchenItems, episodeKey, workPriority, cookingStage, cookingWave,
+    officialCookMethod, assignWorkGroups
 } = require('../src/main/resources/static/kitchen-scheduler.js');
 
 const NOW = Date.parse('2026-10-23T03:00:00Z');
@@ -30,6 +31,22 @@ test('uses the real 330-second lower conveyor time instead of rounded six minute
     assert.equal(recipe.resource, 'OVEN_LOWER');
     assert.equal(recipe.durationSeconds, 330);
     assert.equal(recipe.resourceLabel, '下段オーブン 5:30');
+});
+
+test('shows compact chicken workflows without changing oven durations', () => {
+    const systemChicken = resolveRecipe(item({ code: 'SYS_CHICKEN', name: '焼成チキン', cookTime: 9 }));
+    assert.equal(systemChicken.durationSeconds, 540);
+    assert.deepEqual(systemChicken.passOffsets, [0, 360]);
+    assert.equal(systemChicken.steps.length, 4);
+    assert.deepEqual(systemChicken.steps.map(step => step.durationSeconds || 0), [0, 360, 180, 0]);
+
+    for (const [code, name] of [['2402', '若鶏のディアボラ風'], ['2404', '柔らかチキンのチーズ焼き']]) {
+        const recipe = resolveRecipe(item({ code, name, cookTime: 3 }));
+        assert.equal(recipe.durationSeconds, 180);
+        assert.equal(recipe.steps.length, 3);
+        assert.equal(recipe.steps[1].id, 'oven-cycle');
+        assert.equal(recipe.steps[1].durationSeconds, 180);
+    }
 });
 
 test('waits 10 to 20 seconds for dish preparation before the first cook-in', () => {
@@ -199,7 +216,18 @@ test('collapses the training stages into six launch waves and keeps dedicated st
         { sequence: 0, label: '別設備で並行', parallel: true });
 });
 
-test('adds a short launch gap only between waves that exist in the same work group', () => {
+test('classifies oven work by the official three-step cook method', () => {
+    assert.deepEqual(officialCookMethod(item({ code: '1401' })),
+        { sequence: 1, label: '6分もの', parallel: false });
+    assert.deepEqual(officialCookMethod(item({ code: '2407' })),
+        { sequence: 2, label: '上段2周', parallel: false });
+    assert.deepEqual(officialCookMethod(item({ code: '2206' })),
+        { sequence: 3, label: '上段1周', parallel: false });
+    assert.deepEqual(officialCookMethod(item({ code: '2305', station: 'heat' })),
+        { sequence: 0, label: '別設備で並行', parallel: true });
+});
+
+test('adds a short launch gap only between official cook-method bands that exist', () => {
     const result = scheduleKitchenItems([
         item({ orderId: 'A', itemId: 'lower-starter', code: '1401' }),
         item({ orderId: 'B', itemId: 'two-pass-meat', code: '2407' }),
@@ -212,6 +240,66 @@ test('adds a short launch gap only between waves that exist in the same work gro
     assert.equal(byId.get('pizza').waveLaunchSeconds, 25);
     assert.equal(byId.get('parallel-pasta').waveLaunchSeconds, 10);
     assert.equal(result.assumptions.workWaveGapSeconds, 5);
+});
+
+test('keeps official oven order across different three-to-five-ticket work groups', () => {
+    const input = [
+        item({ orderId: 'A', itemId: 'pizza-a', table: '01', createdAtMs: NOW - 6000, code: '2206' }),
+        item({ orderId: 'B', itemId: 'pizza-b', table: '02', createdAtMs: NOW - 5000, code: '2206' }),
+        item({ orderId: 'C', itemId: 'pizza-c', table: '03', createdAtMs: NOW - 4000, code: '2206' }),
+        item({ orderId: 'D', itemId: 'one-pass-chicken', table: '04', createdAtMs: NOW - 3000, code: '2402' }),
+        item({ orderId: 'E', itemId: 'two-pass-meat', table: '05', createdAtMs: NOW - 2000, code: '2407' }),
+        item({ orderId: 'F', itemId: 'pizza-f', table: '06', createdAtMs: NOW - 1000, code: '2206' })
+    ];
+    const result = scheduleKitchenItems(input, { nowMs: NOW });
+    const byId = new Map(result.items.map(value => [value.itemId, value]));
+    const longChicken = byId.get('one-pass-chicken');
+    const twoPass = byId.get('two-pass-meat');
+    const firstPizzaStart = Math.min(...result.items
+        .filter(value => value.code === '2206').map(value => value.scheduleStartSeconds));
+
+    assert.equal(longChicken.officialCookMethod.sequence, 1);
+    assert.equal(twoPass.officialCookMethod.sequence, 2);
+    assert.equal(longChicken.workGroupNumber, 2);
+    assert.ok(longChicken.scheduleStartSeconds <= twoPass.scheduleStartSeconds);
+    assert.ok(twoPass.scheduleStartSeconds <= firstPizzaStart);
+    assert.equal(result.assumptions.cookMethodPolicy,
+        'official-6min-then-upper-two-pass-then-upper-one-pass');
+    assert.equal(result.assumptions.tableSyncPolicy, 'bounded-20-seconds');
+});
+
+test('finishes lower-oven appetizers before pizza in the same ticket', () => {
+    const result = scheduleKitchenItems([
+        item({ orderId: '422', itemId: 'arrosticini', itemIndex: 0, code: '1402' }),
+        item({ orderId: '422', itemId: 'spicy-chicken', itemIndex: 1, code: '1401' }),
+        item({ orderId: '422', itemId: 'pizza-a', itemIndex: 2, code: '2204' }),
+        item({ orderId: '422', itemId: 'pizza-b', itemIndex: 3, code: '2204' })
+    ], { nowMs: NOW, priorityStrategy: 'adaptive' });
+    const starters = result.items.filter(value => ['1401', '1402'].includes(value.code));
+    const pizzas = result.items.filter(value => value.code === '2204');
+    const starterFinish = Math.max(...starters.map(value => value.scheduleFinishSeconds));
+    const firstPizzaFinish = Math.min(...pizzas.map(value => value.scheduleFinishSeconds));
+
+    assert.ok(Math.max(...starters.map(value => value.scheduleStartSeconds)) <
+        Math.min(...pizzas.map(value => value.scheduleStartSeconds)));
+    assert.ok(firstPizzaFinish >= starterFinish + 30);
+    assert.ok(pizzas.every(value => value.courseNotBeforeSeconds > 0));
+    assert.equal(result.assumptions.starterBeforePizzaGapSeconds, 30);
+});
+
+test('keeps a pending pizza behind an already-started lower appetizer', () => {
+    const key = episodeKey({ orderId: '422', table: '01' });
+    const result = scheduleKitchenItems([
+        item({ orderId: '422', itemId: 'pizza', table: '01', code: '2204' })
+    ], {
+        nowMs: NOW,
+        episodeStarterFinishSeconds: { [key]: 200 },
+        starterBeforePizzaGapSeconds: 30
+    });
+    const pizza = result.items[0];
+
+    assert.equal(pizza.scheduleStartSeconds, 50);
+    assert.equal(pizza.scheduleFinishSeconds, 230);
 });
 
 test('partitions work tickets into balanced groups of three to five', () => {
@@ -284,8 +372,8 @@ test('table 03 order 201 displays the requested cooking order and offers hamon w
     assert.equal(result.assumptions.firstBiteTargetMinutes, 6);
     const byCode = code => result.items.find(value => value.code === code);
     assert.equal(byCode('1307').scheduleFinishSeconds, 230);
-    assert.equal(byCode('2101').scheduleFinishSeconds, 408);
-    assert.equal(byCode('1401').scheduleFinishSeconds, 365);
+    assert.equal(byCode('2101').scheduleFinishSeconds, 413);
+    assert.equal(byCode('1401').scheduleFinishSeconds, 370);
     assert.equal(byCode('2407').scheduleFinishSeconds, 415);
     assert.equal(byCode('3102').scheduleFinishSeconds, 90);
     assert.equal(Math.max(...result.items.map(value => value.scheduleFinishSeconds)), 415);
@@ -322,7 +410,8 @@ test('falls back to the aligned plan when an early starter would delay another t
     const guarded = scheduleKitchenItems(input, { nowMs: NOW });
     const latest = (plan, orderId) => Math.max(...plan.items
         .filter(value => value.orderId === orderId).map(value => value.scheduleFinishSeconds));
-    assert.ok(latest(unguarded, '83') <= latest(aligned, '83'));
+    assert.ok(latest(unguarded, '82') < latest(aligned, '82'));
+    assert.ok(latest(unguarded, '83') > latest(aligned, '83'));
     for (const ticket of tickets) {
         assert.ok(latest(guarded, ticket.id) <= latest(aligned, ticket.id));
         assert.ok(guarded.firstDishSecondsByOrder[ticket.id] <=
@@ -382,7 +471,8 @@ test('pairs lower-oven dishes from different tables when both lanes are free', (
         item({ itemId: 'b', table: '02', code: '2101', name: 'ミラノ風ドリア', cookTime: 6, menuCategory: 'doria' })
     ];
     const result = scheduleKitchenItems(input, { nowMs: NOW });
-    assert.deepEqual(result.items.map(value => value.scheduleStartSeconds), [15, 58]);
+    assert.deepEqual(result.items.map(value => value.scheduleStartSeconds), [20, 20]);
+    assert.deepEqual(new Set(result.items.map(value => value.lane)), new Set(['1', '2']));
     assert.deepEqual(new Set(result.items.map(value => value.table)), new Set(['01', '02']));
 });
 
@@ -865,9 +955,10 @@ test('adaptive ordering improves the thirty-ticket quantity case without extendi
     };
     assert.equal(adaptive.items.length, 88);
     assert.ok(last(adaptive) < last(arrival));
-    assert.ok(first(adaptive) < first(arrival));
+    assert.ok(first(adaptive) <= 375);
     assert.ok(p95(adaptive) <= p95(arrival));
     assert.ok(adaptive.assumptions.adaptiveCandidates >= 3);
+    assert.equal(adaptive.assumptions.adaptiveFirstBiteGuardSeconds, 375);
 });
 
 test('adaptive ordering remains within the kitchen main-thread budget for 120 pending dishes', () => {

@@ -7,7 +7,7 @@ const orderingMode = document.body.dataset.orderingMode === "arrival" ? "arrival
 const comparisonMode = document.body.dataset.comparisonMode === "true";
 const comparisonTag = comparisonMode ? document.body.dataset.comparisonTag || "" : "";
 const PLAN_STORAGE_KEY = comparisonMode || orderingMode === "arrival"
-    ? `lossavoid:kds:organized-plan:v8:${orderingMode}${comparisonMode ? ":comparison" : ""}`
+    ? `lossavoid:kds:organized-plan:v9:${orderingMode}${comparisonMode ? ":comparison" : ""}`
     : "lossavoid:kds:organized-plan:v8";
 const DUPLICATE_SEEN_KEY = "lossavoid:kds:duplicate-ack:v1";
 const SYSTEM_CHICKEN_CODE = "SYS_CHICKEN";
@@ -397,6 +397,7 @@ function buildLockedPlanConstraints(lockedItems, nowMs) {
     const resourceNotBeforeSeconds = {};
     const episodeTargetFinishSeconds = {};
     const episodeCriticalSeconds = {};
+    const episodeStarterFinishSeconds = {};
     const feedSecondsByResource = { OVEN_UPPER: 23, OVEN_LOWER: 43 };
 
     lockedItems.forEach(item => {
@@ -409,6 +410,10 @@ function buildLockedPlanConstraints(lockedItems, nowMs) {
                     episodeTargetFinishSeconds[episode] || 0, remainingSeconds);
                 episodeCriticalSeconds[episode] = Math.max(
                     episodeCriticalSeconds[episode] || 0, Number(item.recipe?.durationSeconds) || 0);
+                if (["1401", "1402", "1452", "1405", "1410"].includes(String(item.code))) {
+                    episodeStarterFinishSeconds[episode] = Math.max(
+                        episodeStarterFinishSeconds[episode] || 0, remainingSeconds);
+                }
             }
         }
         const events = Array.isArray(item.ovenFeedEvents) ? item.ovenFeedEvents : [];
@@ -453,7 +458,13 @@ function buildLockedPlanConstraints(lockedItems, nowMs) {
     Object.keys(episodeTargetFinishSeconds).forEach(episode => {
         episodeTargetFinishSeconds[episode] = Math.max(0, episodeTargetFinishSeconds[episode]);
     });
-    return { fixedReservations, resourceNotBeforeSeconds, episodeTargetFinishSeconds, episodeCriticalSeconds };
+    return {
+        fixedReservations,
+        resourceNotBeforeSeconds,
+        episodeTargetFinishSeconds,
+        episodeCriticalSeconds,
+        episodeStarterFinishSeconds
+    };
 }
 
 function planStartText(startAtMs, now = Date.now()) {
@@ -597,6 +608,8 @@ function planRowHtml(group, sequence, animate = false) {
     const earlySnackNote = planItem.earlySnack ? "・先出し候補（初品6分目安）" : "";
     const stage = planItem.cookingStage || { sequence: planItem.workPriority || 9, label: "その他" };
     const wave = planItem.cookingWave || window.KitchenScheduler.cookingWave(current.item, recipe);
+    const officialMethod = planItem.officialCookMethod ||
+        window.KitchenScheduler.officialCookMethod(current.item, recipe);
     const workGroupNumber = Number(planItem.workGroupNumber) || 1;
     const workGroupTotal = Number(planItem.workGroupTotal) || 1;
     const workGroupTicketCount = Number(planItem.workGroupTicketCount) || 1;
@@ -623,13 +636,13 @@ function planRowHtml(group, sequence, animate = false) {
     return `
         <article class="workflow-row planned-row${systemChicken ? " system-order-row" : ""}${suspect ? " duplicate-suspect" : ""}${animate ? " workflow-enter" : ""}" data-item-id="${escapeHtml(current.item.id)}"
                  data-plan-start-at="${escapeHtml(planItem.scheduledStartAtMs || "")}" data-work-group="${escapeHtml(workGroupNumber)}"
-                 data-cooking-wave="${escapeHtml(wave.sequence)}">
+                 data-cooking-wave="${escapeHtml(officialMethod.sequence)}">
             <button class="floor-pickup-button" type="button" disabled>${systemChicken ? "System指示" : "フロア待機"}</button>
             <div class="workflow-main">
                 <div class="workflow-order-context">
                     <span class="work-group-badge">作業組 ${escapeHtml(workGroupNumber)}/${escapeHtml(workGroupTotal)}・${escapeHtml(workGroupTicketCount)}伝票</span>
-                    <span class="cooking-stage-badge${wave.parallel ? " is-parallel" : ""}"
-                          title="分類 ${escapeHtml(stage.sequence)} ${escapeHtml(stage.label)}">${wave.parallel ? "並行" : `投入 ${escapeHtml(wave.sequence)}/6`}　${escapeHtml(wave.label)}</span>
+                    <span class="cooking-stage-badge${officialMethod.parallel ? " is-parallel" : ""}"
+                          title="詳細分類 ${escapeHtml(stage.sequence)} ${escapeHtml(stage.label)}・${escapeHtml(wave.label)}">${officialMethod.parallel ? "並行" : `公式 ${escapeHtml(officialMethod.sequence)}/3`}　${escapeHtml(officialMethod.label)}</span>
                 </div>
                 <div class="workflow-title"><span class="sequence-number">${escapeHtml(planItem.sequence)}</span>${titleHtml}</div>
                 <div class="workflow-meta"><strong class="plan-start-label">${escapeHtml(planStartText(Number(planItem.scheduledStartAtMs)))}</strong>・${escapeHtml(recipe.resourceLabel)}・${escapeHtml(ovenSlot)}${earlySnackNote}${systemChicken ? `・${chickenTimer}` : ""}${chickenStockNote}</div>
@@ -826,7 +839,8 @@ function organizePendingItems() {
         fixedReservations: constraints.fixedReservations,
         resourceNotBeforeSeconds: constraints.resourceNotBeforeSeconds,
         episodeTargetFinishSeconds: constraints.episodeTargetFinishSeconds,
-        episodeCriticalSeconds: constraints.episodeCriticalSeconds
+        episodeCriticalSeconds: constraints.episodeCriticalSeconds,
+        episodeStarterFinishSeconds: constraints.episodeStarterFinishSeconds
     });
     organizedPlan = [...locked, ...stampScheduleItems(schedule.items, now)];
     const hasUntimedManualSteps = getActiveItems().some(({ item }) =>

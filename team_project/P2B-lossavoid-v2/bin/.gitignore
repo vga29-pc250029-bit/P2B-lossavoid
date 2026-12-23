@@ -31,3 +31,13 @@ build/
 
 ### VS Code ###
 .vscode/
+/.gitattributes
+/.gitignore
+/.mvn/
+/MIGRATION.md
+/database_code.sql
+/migration-reference/
+/mvnw
+/mvnw.cmd
+/pom.xml
+/src/
