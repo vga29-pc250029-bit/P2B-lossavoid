@@ -501,22 +501,28 @@ window.addEventListener('pagehide', saveCustomerState);
         return Number.isFinite(price) && Number.isFinite(qty) ? Math.max(0, price) * Math.max(0, qty) : 0;
     }
 
-    async function renderHistory() {
-        if (!document.getElementById('orderContainer')) return;
+    let historyLoading = false;
+    let lastHistoryHtml = '';
+    async function renderHistory(background = false) {
         const container = document.getElementById('orderContainer');
+        if (!container || historyLoading) return;
+        historyLoading = true;
         const emptyMsg = document.getElementById('history-empty');
         const summary = document.getElementById('history-summary');
-        container.innerHTML = '<div class="empty-result" role="status">注文履歴を読み込み中...</div>';
-        emptyMsg.classList.add('hidden');
-        summary.classList.add('hidden');
+        if (!background) {
+            container.innerHTML = '<div class="empty-result" role="status">注文履歴を読み込み中...</div>';
+            emptyMsg.classList.add('hidden');
+            summary.classList.add('hidden');
+        }
         const requestedTable = tableNumber;
 
         try {
             const orders = await window.oracleApi.getOrdersByTable(requestedTable);
             if (requestedTable !== tableNumber) return;
             if (!Array.isArray(orders)) throw new Error('Invalid order history response');
-            container.innerHTML = '';
             if (orders.length === 0) {
+                container.innerHTML = '';
+                summary.classList.add('hidden');
                 emptyMsg.classList.remove('hidden');
                 return;
             }
@@ -529,7 +535,16 @@ window.addEventListener('pagehide', saveCustomerState);
                 const time = Number.isNaN(createdAt.getTime()) ? '--:--' : createdAt.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
                 const count = parseGuestCount(order.guestCount);
                 const rows = (order.items || []).map(item => {
-                    return `<div class="history-item-row"><span>${escapeHtml(item.name)} × ${Number(item.qty)}</span><span>${historyLineTotal(item).toLocaleString('ja-JP')}円</span></div>`;
+                    // 調理完了だけでは提供済みにしない。フロア持出し時に立つ明細単位のフラグを使う。
+                    const served = item.served === true;
+                    return `<div class="history-item-row">
+                        <span>${escapeHtml(item.name)} × ${Number(item.qty)}</span>
+                        <span class="history-status ${served ? 'is-served' : 'is-pending'}">
+                            <i class="${served ? 'fa-solid fa-circle-check' : 'fa-regular fa-clock'}" aria-hidden="true"></i>
+                            ${served ? '提供済み' : '未提供'}
+                        </span>
+                        <span class="history-price">${historyLineTotal(item).toLocaleString('ja-JP')}円</span>
+                    </div>`;
                 }).join('');
                 return `<div class="history-card">
                     <div class="h-time"><i class="fa-regular fa-clock"></i> ${time}${count === null ? '' : ` ・ ${count}名`}</div>
@@ -537,6 +552,8 @@ window.addEventListener('pagehide', saveCustomerState);
                     <div class="history-ticket-total"><span>この伝票の合計</span><strong>${ticketTotals[index].toLocaleString('ja-JP')}円</strong></div>
                 </div>`;
             }).join('');
+            if (background && ticketsHtml === lastHistoryHtml) return;
+            lastHistoryHtml = ticketsHtml;
             container.innerHTML = ticketsHtml;
             document.getElementById('history-ticket-count').textContent = `${orders.length}件の合計`;
             document.getElementById('history-total-amount').textContent = `${cumulativeTotal.toLocaleString('ja-JP')}円`;
@@ -544,8 +561,22 @@ window.addEventListener('pagehide', saveCustomerState);
         } catch (e) {
             if (requestedTable !== tableNumber) return;
             console.error(e);
+            if (background) return;
             container.innerHTML = '<div class="empty-result" role="alert">履歴の取得に失敗しました<button type="button" class="menu-retry" onclick="renderHistory()"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> 再読み込み</button></div>';
+        } finally {
+            historyLoading = false;
         }
+    }
+
+    // 履歴を開いて待っている間だけ、未提供の料理が残っていれば再確認する。
+    if (document.body.dataset.page === 'view-history') {
+        const refreshPending = () => {
+            if (!document.hidden && document.querySelector('#orderContainer .history-status.is-pending')) {
+                renderHistory(true);
+            }
+        };
+        setInterval(refreshPending, 10000);
+        document.addEventListener('visibilitychange', refreshPending);
     }
 
     // ---- 注文送信 ----

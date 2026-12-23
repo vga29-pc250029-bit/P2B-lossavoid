@@ -7,12 +7,11 @@ const orderingMode = document.body.dataset.orderingMode === "arrival" ? "arrival
 const comparisonMode = document.body.dataset.comparisonMode === "true";
 const comparisonTag = comparisonMode ? document.body.dataset.comparisonTag || "" : "";
 const PLAN_STORAGE_KEY = comparisonMode || orderingMode === "arrival"
-    ? `lossavoid:kds:organized-plan:v9:${orderingMode}${comparisonMode ? ":comparison" : ""}`
-    : "lossavoid:kds:organized-plan:v8";
+    ? `lossavoid:kds:organized-plan:v10:${orderingMode}${comparisonMode ? ":comparison" : ""}`
+    : "lossavoid:kds:organized-plan:v10";
 const DUPLICATE_SEEN_KEY = "lossavoid:kds:duplicate-ack:v1";
 const SYSTEM_CHICKEN_CODE = "SYS_CHICKEN";
 let organizedPlan = [];
-let latestChickenSummary = null;
 let comparisonFingerprint = null;
 let possibleDuplicates = [];
 let unseenDuplicates = [];
@@ -233,7 +232,7 @@ function recipeFor(item) {
 // Oracleの応答を画面側の時刻形式と3段階の作業状態へ変換する。完成済み・未持出しを提供済みと混同しない。
 function normalizeOracleOrder(order) {
     const createdDate = new Date(order.createdAt);
-    return {
+    const normalized = {
         ...order,
         id: String(order.id),
         createdAt: {
@@ -258,6 +257,15 @@ function normalizeOracleOrder(order) {
             };
         })
     };
+    // 通常の1皿ずつの明細と、旧形式の数量2を同じ提供単位として扱う。
+    const pasta = normalized.items.filter(item => item.recipe.resource === "PASTA");
+    if (pasta.reduce((count, item) => count + Number(item.qty), 0) === 2 && pasta.every(item => !item.hidden)) {
+        const readyCount = pasta.reduce((count, item) =>
+            count + (item.workflowState === "KITCHEN_READY" ? Number(item.qty) : 0), 0);
+        const readyAt = readyCount === 2 ? Math.max(...pasta.map(item => item.kitchenReadyAtMs || Date.now())) : null;
+        for (const item of pasta) item.pastaPair = { readyCount, readyAt, orderId: normalized.id };
+    }
+    return normalized;
 }
 
 function getActiveItems() {
@@ -274,11 +282,11 @@ function getActiveItems() {
 }
 
 // 画面上だけ同じ伝票・商品・状態を束ねる。DBの明細IDは各1個のまま保持する。
-function groupMenuEntries(entries) {
+function groupMenuEntries(entries, forPickup = false) {
     const groups = new Map();
     entries.forEach(entry => {
         const { order, item } = entry.current || entry;
-        const key = JSON.stringify([
+        const key = forPickup && item.pastaPair ? `pasta-pair:${order.id}` : JSON.stringify([
             order.id, item.code, item.name, item.note || "", item.price, item.workflowState,
             Number(item.qty) === 1 ? "unit" : `legacy-${item.id}`
         ]);
@@ -322,36 +330,6 @@ function updateChickenBakeTimers() {
     });
 }
 
-function chickenPrepOrders(summary) {
-    if (comparisonMode || !summary) return [];
-    const bakeMinutes = Number(summary.bakeMinutes) || 9;
-    return (summary.batches || [])
-        .filter(batch => ["REQUESTED", "COOKING"].includes(String(batch.status)))
-        .map(batch => {
-            const status = String(batch.status);
-            const startedAtMs = parseTimestamp(batch.startedAt);
-            return {
-                id: `SYSTEM-CHICKEN-${batch.id}`,
-                table: "System",
-                orderMethod: "SYSTEM_CHICKEN",
-                createdAt: batch.requestedAt || summary.checkedAt || new Date().toISOString(),
-                items: [{
-                    id: `chicken-prep-${batch.id}`,
-                    code: SYSTEM_CHICKEN_CODE,
-                    name: "焼成チキン",
-                    qty: Math.max(1, Number(batch.requestedQty) || 1),
-                    price: 0,
-                    cookStatus: "WAITING",
-                    chickenBatchId: String(batch.id),
-                    chickenStatus: status,
-                    chickenStartedAtMs: startedAtMs,
-                    chickenReadyAtMs: startedAtMs ? startedAtMs + bakeMinutes * 60_000 : null,
-                    bakeMinutes
-                }]
-            };
-        });
-}
-
 function formatStartOffset(seconds) {
     const rounded = Math.max(0, Math.round(Number(seconds) || 0));
     return rounded <= 5 ? "今すぐ" : `＋${formatElapsed(rounded)}`;
@@ -360,8 +338,11 @@ function formatStartOffset(seconds) {
 function restoreOrganizedPlan() {
     try {
         const saved = JSON.parse(window.localStorage.getItem(PLAN_STORAGE_KEY) || "[]");
+        // 旧版の1分茹で計画だけを未整理に戻す。ほかの投入済みの予約は引き継ぐ。
         organizedPlan = Array.isArray(saved)
-            ? saved.filter(item => item && item.itemId != null)
+            ? saved.filter(item => item && item.itemId != null &&
+                (item.recipe?.resource !== "PASTA" || item.recipe.sauceSeconds != null))
+                .map(item => ({ ...item, planBlock: Number.isSafeInteger(item.planBlock) ? item.planBlock : 1 }))
             : [];
     } catch (error) {
         console.warn("保存済みの整理結果を復元できませんでした", error);
@@ -377,11 +358,17 @@ function persistOrganizedPlan() {
     }
 }
 
-function stampScheduleItems(items, baseAtMs) {
+function stampScheduleItems(items, baseAtMs, planBlock) {
     return items.map(item => ({
         ...item,
+        planBlock,
         scheduledStartAtMs: baseAtMs + Math.round((Number(item.scheduleStartSeconds) || 0) * 1000),
         scheduledFinishAtMs: baseAtMs + Math.round((Number(item.scheduleFinishSeconds) || 0) * 1000),
+        stationEvents: item.stationEvents?.map(event => ({
+            ...event,
+            scheduledAtMs: baseAtMs + Math.round(event.startSeconds * 1000),
+            finishedAtMs: baseAtMs + Math.round(event.finishSeconds * 1000)
+        })),
         ovenFeedEvents: Array.isArray(item.ovenFeedEvents)
             ? item.ovenFeedEvents.map(event => ({
                 ...event,
@@ -391,19 +378,35 @@ function stampScheduleItems(items, baseAtMs) {
     }));
 }
 
-// 投入済みの設備枠は固定し、完成予定の同期は同じ伝票へだけ引き継ぐ。
+// 整理済みの設備枠は未投入分も固定し、完成予定の同期は同じ伝票へだけ引き継ぐ。
 function buildLockedPlanConstraints(lockedItems, nowMs) {
     const fixedReservations = [];
     const resourceNotBeforeSeconds = {};
+    const stationBusyUntilSeconds = {};
     const episodeTargetFinishSeconds = {};
     const episodeCriticalSeconds = {};
     const episodeStarterFinishSeconds = {};
+    const episodeHamburgerPasses = {};
     const feedSecondsByResource = { OVEN_UPPER: 23, OVEN_LOWER: 43 };
+    function reserveLane(resource, lane, finishedAtMs) {
+        const busy = stationBusyUntilSeconds[resource] ??= [];
+        const index = lane - 1;
+        busy[index] = Math.max(busy[index] || 0, (finishedAtMs - nowMs) / 1000);
+    }
 
     lockedItems.forEach(item => {
-        const resource = item.recipe?.resource;
+        const recipe = window.KitchenScheduler.resolveRecipe(item);
+        const resource = recipe.resource;
         if (item.orderId != null) {
             const episode = window.KitchenScheduler.episodeKey(item);
+            if (recipe.twoPassHamburger) {
+                episodeHamburgerPasses[episode] ??= [];
+                for (const event of item.ovenFeedEvents || []) {
+                    if (event.pass === 2 && Number.isFinite(event.scheduledAtMs)) {
+                        episodeHamburgerPasses[episode].push((event.scheduledAtMs - nowMs) / 1000);
+                    }
+                }
+            }
             const remainingSeconds = (Number(item.scheduledFinishAtMs) - nowMs) / 1000;
             if (Number.isFinite(remainingSeconds) && remainingSeconds > 0) {
                 episodeTargetFinishSeconds[episode] = Math.max(
@@ -430,7 +433,8 @@ function buildLockedPlanConstraints(lockedItems, nowMs) {
                     fixedReservations.push({
                         resource: eventResource,
                         startSeconds: relativeSeconds,
-                        trayUnits: Number(event.trayUnits) || 1
+                        trayUnits: Number(event.trayUnits) || 1,
+                        lane: event.lane
                     });
                 } else {
                     resourceNotBeforeSeconds[eventResource] = Math.max(
@@ -442,8 +446,19 @@ function buildLockedPlanConstraints(lockedItems, nowMs) {
             return;
         }
 
-        // Non-oven capacity is not yet measured. Keep the same resource blocked
-        // until the locked item is expected to finish rather than double-book it.
+        // 旧計画にはソース用IHの番号がないため、加熱中だけ新規のIH使用を待つ。
+        if (recipe.needsSauceIH && !item.stationEvents?.every(event => event.ihLane)) {
+            resourceNotBeforeSeconds.IH = Math.max(resourceNotBeforeSeconds.IH || 0,
+                (item.scheduledFinishAtMs - nowMs) / 1000);
+        }
+        if (resource && item.stationEvents?.length) {
+            for (const event of item.stationEvents) {
+                reserveLane(resource, event.lane, event.finishedAtMs);
+                if (event.ihLane) reserveLane("IH", event.ihLane, event.scheduledAtMs + recipe.sauceSeconds * 1000);
+            }
+            return;
+        }
+        // 担当別の記録がない旧計画は、従来どおり持ち場全体を確保する。
         if (resource) {
             resourceNotBeforeSeconds[resource] = Math.max(
                 resourceNotBeforeSeconds[resource] || 0,
@@ -461,9 +476,11 @@ function buildLockedPlanConstraints(lockedItems, nowMs) {
     return {
         fixedReservations,
         resourceNotBeforeSeconds,
+        stationBusyUntilSeconds,
         episodeTargetFinishSeconds,
         episodeCriticalSeconds,
-        episodeStarterFinishSeconds
+        episodeStarterFinishSeconds,
+        episodeHamburgerPasses
     };
 }
 
@@ -487,16 +504,19 @@ function showMessage(text, tone = "info") {
 
 function rawItemHtml(group) {
     const { item, cookInfo } = group.entries[0];
-    const ready = item.workflowState === "KITCHEN_READY";
+    const waitingForPair = item.workflowState === "KITCHEN_READY" && item.pastaPair?.readyCount === 1;
+    const ready = item.workflowState === "KITCHEN_READY" && !waitingForPair;
     const systemChicken = Boolean(item.chickenBatchId);
     const chickenCooking = systemChicken && item.chickenStatus === "COOKING";
     const suspect = group.entries.some(entry => duplicateItemIds.has(String(entry.item.id)));
-    const readyAt = ready ? Math.min(...group.entries.map(entry => entry.item.kitchenReadyAtMs || Date.now())) : null;
+    const readyAt = item.pastaPair?.readyAt ?? (ready ? Math.min(...group.entries.map(entry => entry.item.kitchenReadyAtMs || Date.now())) : null);
     const displayName = cookInfo.shortName || item.name;
     const stateHtml = chickenCooking
         ? `<span class="raw-state cooking">焼成中 <span class="chicken-bake-timer" data-ready-at="${escapeHtml(item.chickenReadyAtMs || "")}"></span></span>`
         : systemChicken
             ? `<span class="raw-state system-request">焼成待ち</span>`
+            : waitingForPair
+        ? `<span class="raw-state ready">同時提供 1/2皿完成・伝票${escapeHtml(item.pastaPair.orderId)}</span>`
             : ready
         ? `<span class="raw-state ready"><span class="wait-elapsed">カウンター待ち</span></span>`
         : `<span class="raw-state">未調理</span>`;
@@ -534,6 +554,7 @@ function renderRawOrders() {
             <article class="order-card bg-blue-light p-3${order.table === "System" ? " system-order-card" : ""}${enterClass}">
                 <header class="ticket-header">
                     <span class="table-number">${escapeHtml(formatTableNo(order.table))}</span>
+                    ${Number(order.guestCount) > 0 ? `<span>${escapeHtml(order.guestCount)}名</span>` : ""}
                     <span>${escapeHtml(formatClock(order.createdAt.toMillis(), false))}</span>
                 </header>
                 ${itemsHtml}
@@ -548,21 +569,27 @@ function renderRawOrders() {
 function counterRowHtml(group, animate = false) {
     const { order, item, cookInfo } = group.entries[0];
     const suspect = group.entries.some(entry => duplicateItemIds.has(String(entry.item.id)));
-    const name = cookInfo.shortName || item.name;
-    const readyAt = Math.min(...group.entries.map(entry => entry.item.kitchenReadyAtMs || Date.now()));
+    const pair = item.pastaPair;
+    const unitActions = !pair && group.entries.length > 1;
+    const title = pair ? groupMenuEntries(group.entries).map(part => {
+        const entry = part.entries[0];
+        const note = entry.item.note ? `（${entry.item.note}）` : "";
+        return `${part.qty} ${entry.cookInfo.shortName || entry.item.name}${note}`;
+    }).join(" ＋ ") : `${group.qty} ${cookInfo.shortName || item.name}`;
+    const readyAt = pair?.readyAt ?? Math.min(...group.entries.map(entry => entry.item.kitchenReadyAtMs || Date.now()));
     return `
         <article class="workflow-row counter-action-row counter-waiting${suspect ? " duplicate-suspect" : ""}${animate ? " workflow-enter" : ""}"
                  data-item-id="${escapeHtml(item.id)}"
                  data-ready-at="${escapeHtml(readyAt)}" data-qty="${escapeHtml(group.qty)}"
-                 data-unit-actions="${group.entries.length > 1}">
+                 data-unit-actions="${unitActions}" data-pasta-pair="${Boolean(pair)}">
             <button class="floor-pickup-button" type="button"
                     data-action="floor-picked" data-item-id="${escapeHtml(item.id)}">
-                ${group.entries.length > 1 ? "1個持出し" : "持出し"} <span class="wait-elapsed">0秒</span>
+                ${pair ? "2皿持出し" : unitActions ? "1個持出し" : "持出し"} <span class="wait-elapsed">0秒</span>
             </button>
             <div class="workflow-main">
-                <div class="workflow-title">${escapeHtml(formatTableNo(order.table))}　${escapeHtml(group.qty)} ${escapeHtml(name)}</div>
-                <div class="workflow-meta">${escapeHtml(item.recipe.resourceLabel)}・最初の完成 ${escapeHtml(formatClock(readyAt))}</div>
-                ${recipeStepsHtml(item.recipe, item.id, "counter")}
+                <div class="workflow-title">${escapeHtml(formatTableNo(order.table))}　${escapeHtml(title)}</div>
+                <div class="workflow-meta">${pair ? `同時提供・伝票${escapeHtml(pair.orderId)}・2皿完成` : escapeHtml(item.recipe.resourceLabel) + "・最初の完成"} ${escapeHtml(formatClock(readyAt))}</div>
+                ${pair ? "" : recipeStepsHtml(item.recipe, item.id, "counter")}
             </div>
             <button class="kitchen-ready-button is-done" type="button" disabled>完成済</button>
         </article>`;
@@ -573,9 +600,9 @@ function planRowHtml(group, sequence, animate = false) {
     const suspect = group.entries.some(entry => duplicateItemIds.has(String(entry.current.item.id)));
     let unitOffset = 0;
     const allFeedEvents = group.entries.flatMap(entry => {
-        const events = (entry.planItem.ovenFeedEvents || []).map(event => ({
+        const events = (entry.planItem.ovenFeedEvents || entry.planItem.stationEvents || []).map((event, i) => ({
             ...event,
-            unit: unitOffset + (Number(event.unit) || 1)
+            unit: unitOffset + (Number(event.unit) || i + 1)
         }));
         unitOffset += Math.max(1, Number(entry.current.item.qty) || 1);
         return events;
@@ -589,11 +616,18 @@ function planRowHtml(group, sequence, animate = false) {
     // 保存済みの古い整理結果にも、最新の工程定義を表示する。予定時刻そのものは変えない。
     const recipe = current.item.recipe.steps ? current.item.recipe : (planItem.recipe || current.item.recipe);
     const feedEvents = Array.isArray(planItem.ovenFeedEvents) ? planItem.ovenFeedEvents : [];
+    function stationLabel(event) {
+        if (recipe.resource === "PASTA") {
+            return `テボ${event.lane}` + (event.ihLane ? `・IH${event.ihLane}` : "");
+        }
+        return recipe.resource === "IH" ? `IH${event.lane}` : `作業枠${event.lane}`;
+    }
     const ovenSlot = ["OVEN_UPPER", "OVEN_LOWER", "OVEN_CHAIN"].includes(recipe.resource)
         ? (feedEvents.length > 1
             ? `${feedEvents.length}回の投入指示`
             : `第${planItem.batchNumber}投入・${planItem.lane === "左右" ? "左右2枚" : `レーン${planItem.lane}`}`)
-        : `順番${planItem.batchNumber}`;
+        : (feedEvents.length === 1 && ["PASTA", "IH"].includes(recipe.resource)
+            ? stationLabel(feedEvents[0]) : `順番${planItem.batchNumber}`);
     const feedHtml = feedEvents.length > 1
         ? `<div class="workflow-feeds">${feedEvents.map(event => {
             const unitLabel = group.entries.length > 1 ? `${event.unit}品目・` :
@@ -601,7 +635,8 @@ function planRowHtml(group, sequence, animate = false) {
             const passLabel = Number(recipe.passes) > 1 ? `${event.pass}周目・` : "";
             const ovenLabel = event.resource === "OVEN_LOWER" ? "下段・" :
                 (event.resource === "OVEN_UPPER" ? "上段・" : "");
-            const laneLabel = event.lane === "左右" ? "左右2枚" : `レーン${event.lane}`;
+            const laneLabel = !event.pass ? stationLabel(event) :
+                (event.lane === "左右" ? "左右2枚" : `レーン${event.lane}`);
             return `<span>${escapeHtml(unitLabel + passLabel + ovenLabel + laneLabel)} <strong class="plan-feed-label" data-feed-at="${escapeHtml(event.scheduledAtMs || "")}">${escapeHtml(planStartText(Number(event.scheduledAtMs)))}</strong></span>`;
         }).join("")}</div>`
         : "";
@@ -640,6 +675,9 @@ function planRowHtml(group, sequence, animate = false) {
             <button class="floor-pickup-button" type="button" disabled>${systemChicken ? "System指示" : "フロア待機"}</button>
             <div class="workflow-main">
                 <div class="workflow-order-context">
+                    ${current.item.pastaPair ? `<span class="work-group-badge">同時提供・${current.item.pastaPair.readyCount}/2皿完成・伝票${escapeHtml(current.order.id)}</span>` : ""}
+                    ${Number.isFinite(planItem.hamburgerPassSeconds) && Math.abs(planItem.hamburgerPassSeconds - planItem.scheduleStartSeconds) < 0.001
+                        ? '<span class="cooking-stage-badge">ハンバーグ2周目に麺投入</span>' : ""}
                     <span class="work-group-badge">作業組 ${escapeHtml(workGroupNumber)}/${escapeHtml(workGroupTotal)}・${escapeHtml(workGroupTicketCount)}伝票</span>
                     <span class="cooking-stage-badge${officialMethod.parallel ? " is-parallel" : ""}"
                           title="詳細分類 ${escapeHtml(stage.sequence)} ${escapeHtml(stage.label)}・${escapeHtml(wave.label)}">${officialMethod.parallel ? "並行" : `公式 ${escapeHtml(officialMethod.sequence)}/3`}　${escapeHtml(officialMethod.label)}</span>
@@ -687,13 +725,20 @@ function renderOrganizedPanel() {
     });
     if (organizedPlan.length !== beforePrune) persistOrganizedPlan();
     const counterItems = active
-        .filter(entry => entry.item.workflowState === "KITCHEN_READY")
-        .sort((a, b) => (a.item.kitchenReadyAtMs || 0) - (b.item.kitchenReadyAtMs || 0));
-    const counterGroups = groupMenuEntries(counterItems);
+        .filter(({ item }) => item.workflowState === "KITCHEN_READY" && (!item.pastaPair || item.pastaPair.readyCount === 2))
+        .sort((a, b) => (a.item.pastaPair?.readyAt ?? a.item.kitchenReadyAtMs ?? 0) -
+            (b.item.pastaPair?.readyAt ?? b.item.kitchenReadyAtMs ?? 0));
+    const counterGroups = groupMenuEntries(counterItems, true);
     const pendingPlan = organizedPlan
         .map(planItem => ({ planItem, current: byItemId.get(String(planItem.itemId)) }))
         .filter(entry => entry.current?.item.workflowState === "PENDING");
-    const pendingGroups = groupMenuEntries(pendingPlan).sort(comparePlanGroups);
+    // 同じ料理・同じ伝票でも、整理の境界を越えて集約・並べ替えしない。
+    const blocks = new Map();
+    for (const entry of pendingPlan) {
+        const block = entry.planItem.planBlock;
+        if (!blocks.has(block)) blocks.set(block, []);
+        blocks.get(block).push(entry);
+    }
 
     const pendingIds = new Set(pendingPlan.map(entry => String(entry.current.item.id)));
     const unscheduledCount = active.filter(entry =>
@@ -710,14 +755,21 @@ function renderOrganizedPanel() {
         }).join("");
         html += `<section class="workflow-section"><h2>カウンター待ち <span>${counterGroups.reduce((sum, group) => sum + group.qty, 0)}品</span></h2>${counterHtml}</section>`;
     }
-    if (pendingGroups.length) {
-        const pendingHtml = pendingGroups.map((group, index) => {
-            const key = `${group.entries[0].current.item.id}:PENDING`;
-            const animate = !seenWorkflowKeys.has(key);
-            seenWorkflowKeys.add(key);
-            return planRowHtml(group, index + 1, animate);
+    if (blocks.size) {
+        let sequence = 0;
+        const pendingHtml = [...blocks].map(([block, entries]) => {
+            const groups = groupMenuEntries(entries).sort(comparePlanGroups);
+            const rows = groups.map(group => {
+                const key = `${group.entries[0].current.item.id}:PENDING`;
+                const animate = !seenWorkflowKeys.has(key);
+                seenWorkflowKeys.add(key);
+                return planRowHtml(group, ++sequence, animate);
+            }).join("");
+            if (comparisonMode) return rows;
+            return `<div data-plan-block="${block}">${rows}<hr class="plan-block-divider" aria-label="整理の区切り"></div>`;
         }).join("");
-        html += `<section class="workflow-section"><h2>整理後の調理順 <span>${pendingGroups.reduce((sum, group) => sum + group.qty, 0)}品</span></h2>${pendingHtml}</section>`;
+        const total = pendingPlan.reduce((sum, entry) => sum + Math.max(1, Number(entry.current.item.qty) || 1), 0);
+        html += `<section class="workflow-section"><h2>整理後の調理順 <span>${total}品</span></h2>${pendingHtml}</section>`;
     }
     if (unscheduledCount > 0) {
         html += `<div class="organize-notice">未整理 ${unscheduledCount}品</div>`;
@@ -726,10 +778,9 @@ function renderOrganizedPanel() {
     updateWorkflowClocks();
 }
 
-function renderOrders(orders, chickenSummary = null) {
-    latestChickenSummary = chickenSummary;
+function renderOrders(orders) {
     const customerOrders = comparisonTag ? orders.filter(order => order.orderMethod === comparisonTag) : orders;
-    latestOrders = [...customerOrders, ...chickenPrepOrders(chickenSummary)].map(normalizeOracleOrder);
+    latestOrders = customerOrders.map(normalizeOracleOrder);
     updateDuplicateWarnings();
     renderRawOrders();
     const fingerprint = getActiveItems()
@@ -748,11 +799,8 @@ async function refreshOrders() {
     if (ordersRefreshing) return;
     ordersRefreshing = true;
     try {
-        const [orders, chickenSummary] = await Promise.all([
-            window.oracleApi.getKitchenOrders(),
-            comparisonMode ? Promise.resolve(null) : window.oracleApi.getChickenPrep()
-        ]);
-        renderOrders(orders, chickenSummary);
+        const orders = await window.oracleApi.getKitchenOrders();
+        renderOrders(orders);
     } catch (error) {
         console.error("注文・焼成チキンデータの取得に失敗しました", error);
         orderContainer.innerHTML = `<div class="error-panel">注文データを取得できませんでした</div>`;
@@ -762,41 +810,16 @@ async function refreshOrders() {
 }
 
 function buildScheduleInput() {
-    const now = Date.now();
-    const bakeMinutes = Number(latestChickenSummary?.bakeMinutes) || 9;
-    let readyChicken = Math.max(0, Number(latestChickenSummary?.readyQty) || 0);
-    const pendingChickenReadyTimes = (latestChickenSummary?.batches || [])
-        .filter(batch => ["REQUESTED", "COOKING"].includes(String(batch.status)))
-        .flatMap(batch => {
-            const startedAtMs = parseTimestamp(batch.startedAt);
-            const readyAtMs = startedAtMs ? startedAtMs + bakeMinutes * 60_000 : now + bakeMinutes * 60_000 + 20_000;
-            return Array.from({ length: Math.max(0, Number(batch.requestedQty) || 0) }, () => readyAtMs);
-        })
-        .sort((a, b) => a - b);
-    const fallbackReadyAtMs = now + bakeMinutes * 60_000 + 20_000;
-    const chickenReadyByItem = new Map();
-    getActiveItems()
-        .filter(({ item }) => ["2402", "2404"].includes(String(item.code)) && item.workflowState === "PENDING")
-        .sort((a, b) => a.order.createdAt.toMillis() - b.order.createdAt.toMillis() || a.itemIndex - b.itemIndex)
-        .forEach(({ item }) => {
-            let itemReadyAtMs = now;
-            const quantity = Math.max(1, Number(item.qty) || 1);
-            for (let unit = 0; unit < quantity; unit += 1) {
-                if (readyChicken > 0) readyChicken -= 1;
-                else itemReadyAtMs = Math.max(itemReadyAtMs, pendingChickenReadyTimes.shift() || fallbackReadyAtMs);
-            }
-            chickenReadyByItem.set(String(item.id), itemReadyAtMs);
-        });
-
     return getActiveItems()
         .filter(entry => entry.item.workflowState === "PENDING")
         .map(({ order, item, itemIndex, cookInfo }) => {
-            const chickenStockReadyAtMs = chickenReadyByItem.get(String(item.id)) || 0;
             return {
                 orderId: order.id,
                 itemId: item.id,
                 itemIndex,
                 table: order.table,
+                guestCount: order.guestCount,
+                pastaPair: Boolean(item.pastaPair),
                 createdAtMs: order.createdAt.toMillis(),
                 qty: item.qty,
                 code: item.code,
@@ -804,15 +827,31 @@ function buildScheduleInput() {
                 cookTime: cookInfo.cookTime,
                 menuCategory: cookInfo.category,
                 station: cookInfo.section,
-                chickenStockWait: chickenStockReadyAtMs > now,
-                chickenStockReadyAtMs,
-                notBeforeSeconds: chickenStockReadyAtMs > now ? (chickenStockReadyAtMs - now) / 1000 : 0
+                chickenStockWait: false,
+                chickenStockReadyAtMs: 0,
+                notBeforeSeconds: 0
             };
         });
 }
 
-// 投入時刻に達した項目は固定し、残りだけを計算し直す。整理結果は端末内に保存し、注文状態そのものは変えない。
-function organizePendingItems() {
+// 管理端末での変更を次の整理から反映。取得できないときは既存の予定表を維持する。
+async function organizePendingItems() {
+    const button = document.getElementById("organize-btn");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+        const { teboCount, ihCount } = await window.oracleApi.getKitchenEquipment();
+        applyEquipmentPlan({ ...window.KitchenScheduler.STATION_CAPACITY, PASTA: teboCount, IH: ihCount });
+    } catch (error) {
+        console.error("厨房設備の取得または調理順の計算に失敗しました", error);
+        showMessage("調理順を更新できませんでした。厨房設備設定と接続を確認してください。", "warning");
+    } finally {
+        button.disabled = false;
+    }
+}
+
+// 手動整理は未整理の明細だけを新しいブロックに追加。自動比較は全明細を再計算する。
+function applyEquipmentPlan(stationCapacity) {
     const input = buildScheduleInput();
     if (!input.length) {
         organizedPlan = [];
@@ -825,24 +864,30 @@ function organizePendingItems() {
     const now = comparisonMode && latestOrders.length
         ? Math.max(...latestOrders.map(order => order.createdAt.toMillis()))
         : Date.now();
-    const pendingIds = new Set(input.map(item => String(item.itemId)));
-    const existing = comparisonMode ? [] : organizedPlan.filter(item => pendingIds.has(String(item.itemId)));
-    const locked = existing.filter(item =>
-        Number.isFinite(Number(item.scheduledStartAtMs)) && Number(item.scheduledStartAtMs) <= now + 5000);
-    const lockedIds = new Set(locked.map(item => String(item.itemId)));
-    const schedulable = input.filter(item => !lockedIds.has(String(item.itemId)));
-    const constraints = buildLockedPlanConstraints(locked, now);
+    const { locked, schedulable, planBlock, baseAtMs } = window.KitchenScheduler.preparePlanBlock(
+        input, comparisonMode ? [] : organizedPlan, now);
+    if (!schedulable.length) {
+        renderOrganizedPanel();
+        showMessage("新しく整理する料理はありません");
+        return;
+    }
+    const constraints = buildLockedPlanConstraints(locked, baseAtMs);
     const schedule = window.KitchenScheduler.scheduleKitchenItems(schedulable, {
-        nowMs: now,
+        nowMs: baseAtMs,
         orderingStrategy: orderingMode,
-        priorityStrategy: orderingMode === "arrival" ? "legacy" : "adaptive",
+        priorityStrategy: orderingMode === "arrival" ? "legacy" : "hybrid",
         fixedReservations: constraints.fixedReservations,
+        lockedOvenItems: locked,
         resourceNotBeforeSeconds: constraints.resourceNotBeforeSeconds,
+        stationCapacity,
+        stationBusyUntilSeconds: constraints.stationBusyUntilSeconds,
         episodeTargetFinishSeconds: constraints.episodeTargetFinishSeconds,
         episodeCriticalSeconds: constraints.episodeCriticalSeconds,
-        episodeStarterFinishSeconds: constraints.episodeStarterFinishSeconds
+        episodeStarterFinishSeconds: constraints.episodeStarterFinishSeconds,
+        episodeHamburgerPasses: constraints.episodeHamburgerPasses
     });
-    organizedPlan = [...locked, ...stampScheduleItems(schedule.items, now)];
+    const additions = stampScheduleItems(schedule.items, baseAtMs, planBlock);
+    organizedPlan = [...locked, ...additions];
     const hasUntimedManualSteps = getActiveItems().some(({ item }) =>
         item.workflowState === "PENDING" && item.recipe.hasUntimedManualSteps);
     const timingNote = hasUntimedManualSteps ? "（手作業時間は未計測）" : "";
@@ -852,7 +897,9 @@ function organizePendingItems() {
         const elapsedSeconds = (Number(item.scheduledFinishAtMs) - Number(item.createdAtMs)) / 1000;
         if (!Number.isFinite(elapsedSeconds)) continue;
         const orderId = String(item.orderId);
-        firstDishByOrder.set(orderId, Math.min(firstDishByOrder.get(orderId) ?? Infinity, elapsedSeconds));
+        const firstSeconds = (item.scheduledStartAtMs - item.createdAtMs) / 1000 + Number(item.recipe?.durationSeconds);
+        firstDishByOrder.set(orderId, Math.min(firstDishByOrder.get(orderId) ?? Infinity,
+            Number.isFinite(firstSeconds) ? firstSeconds : elapsedSeconds));
         lastDishByOrder.set(orderId, Math.max(lastDishByOrder.get(orderId) ?? 0, elapsedSeconds));
     }
     const stageNote = firstDishByOrder.size
@@ -869,14 +916,9 @@ function organizePendingItems() {
     }
     const firstDishNote = firstDishLateCount ? `（初品6分以降の見込み ${firstDishLateCount}伝票）` : "";
     showMessage((locked.length
-        ? `投入済み${locked.length}品を固定し、残り${schedulable.length}品を再整理しました`
+        ? `前の整理順を維持し、${schedulable.length}品を追加しました`
         : `${organizedPlan.length}品の作業順を更新しました`) + stageNote + firstDishNote + timingNote,
     schedule.exact === false || hasUntimedManualSteps || firstDishLateCount ? "warning" : "info");
-    if (orderingMode !== "arrival") {
-        organizedPlan.sort((a, b) =>
-            (Number(a.scheduledStartAtMs) || 0) - (Number(b.scheduledStartAtMs) || 0) ||
-            Number(a.itemId) - Number(b.itemId));
-    }
     organizedPlan = organizedPlan.map((item, index) => ({ ...item, sequence: index + 1 }));
     persistOrganizedPlan();
     renderOrganizedPanel();
@@ -916,8 +958,11 @@ async function runWorkflowAction(itemId, action, batchId = null) {
                 ? "System卓の焼成チキンを開始しました"
                 : "焼成チキンの調理完了を記録しました。System卓から消去します");
         } else if (action === "kitchen-ready") {
+            const dish = getActiveItems().find(entry => String(entry.item.id) === String(itemId))?.item;
             await window.oracleApi.markKitchenReady(itemId);
-            showMessage("キッチン完成を記録しました。フロア持出し待ちです");
+            showMessage(dish?.pastaPair?.readyCount === 0 && Number(dish.qty) === 1
+                ? "パスタ1皿完成。もう1皿の完成待ちです"
+                : "キッチン完成を記録しました。フロア持出し待ちです");
         } else if (action === "floor-picked") {
             await window.oracleApi.markFloorPicked(itemId);
             showMessage("フロア持出しを記録しました");
@@ -957,7 +1002,8 @@ function updateCounterWaitingClocks() {
         });
         const pickupButton = row.querySelector(".floor-pickup-button:not([disabled])");
         if (pickupButton) {
-            pickupButton.setAttribute("aria-label", `${overdue ? "至急 " : ""}${row.dataset.unitActions === "true" ? "1個を" : ""}フロア持出し、待ち${formatElapsed(elapsedSeconds)}`);
+            const amount = row.dataset.pastaPair === "true" ? "2皿同時に" : row.dataset.unitActions === "true" ? "1個を" : "";
+            pickupButton.setAttribute("aria-label", `${overdue ? "至急 " : ""}${amount}フロア持出し、待ち${formatElapsed(elapsedSeconds)}`);
             if (overdue) overdueCount += Number(row.dataset.qty) || 1;
         }
     });

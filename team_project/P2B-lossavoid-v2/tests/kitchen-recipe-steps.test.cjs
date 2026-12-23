@@ -110,9 +110,11 @@ test('scheduling retains existing estimates and exports untimed manual operation
         itemId: code, orderId: '1', table: '01', qty: 1, createdAtMs: now
     }));
     const result = scheduleKitchenItems(input, { nowMs: now });
-    assert.equal(result.items.find(item => item.code === '2101').scheduleFinishSeconds, 330);
+    const doria = result.items.find(item => item.code === '2101');
+    assert.equal(doria.scheduleStartSeconds, 20);
+    assert.equal(doria.scheduleFinishSeconds - doria.scheduleStartSeconds, 330);
     assert.equal(result.assumptions.syncAlignment, 0.7);
-    assert.ok(result.items.every(item => item.scheduleFinishSeconds <= 330));
+    assert.ok(result.items.every(item => item.scheduleFinishSeconds <= doria.scheduleFinishSeconds));
     assert.equal(result.assumptions.hasUntimedManualSteps, true);
     const exported = JSON.parse(JSON.stringify(result));
     assert.ok(exported.items.every(item => item.recipe.steps.some(step => step.durationSeconds === null)));

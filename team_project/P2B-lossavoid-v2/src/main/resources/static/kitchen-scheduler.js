@@ -25,9 +25,14 @@
         // 店舗教材の作業順を、同時刻表示だけでなく実際の着手順にも反映する。
         // 各工程の食材準備は並行できるため、ウェーブ間は短い5秒間隔とする。
         workWaveGapSeconds: 5,
-        // 同じ伝票の下段前菜は、ピザより先に食べ始められるよう完成順も保証する。
+        // 上下段で並行投入する組み合わせを除き、下段前菜をピザより先に仕上げる。
         starterBeforePizzaGapSeconds: 30
     };
+
+    // 年間シミュレーションと共通の仮定。各店舗の実測値は stationCapacity で指定する。
+    const STATION_CAPACITY = Object.freeze({
+        PASTA: 4, IH: 5, HEAT: 1, COLD_PREP: 1, HOT_PLATING: 1, FLOOR_PREP: 1, OTHER: 1
+    });
 
     // 調理時間_タイムテーブル.xlsx の投入/取出し時刻。手作業は時間未計測。
     const OVEN_TIMETABLE = {
@@ -45,8 +50,9 @@
         "2204": { resource: "OVEN_UPPER", seconds: 180, prep: "ピザ生地にチーズ・きのこ・野菜ペーストをのせる" },
         "2206": { resource: "OVEN_UPPER", seconds: 180, prep: "ピザ生地にチーズ・コーン・グランモラビアチーズをのせる" },
         "2208": { resource: "OVEN_UPPER", seconds: 180, prep: "ピザ生地にチーズとソーセージをのせる" },
-        "2402": { resource: "OVEN_UPPER", seconds: 180, prep: "焼き置きチキンにポテト・コーンを盛る", finish: "野菜ペースト・ガルムソースをかける" },
-        "2404": { resource: "OVEN_UPPER", seconds: 180, prep: "焼き置きチキンにピザソース・チーズ・ポテト・コーンを盛る", finish: "デミグラスソースをかける" },
+        // システム検証用ルール。焼成済み在庫を使わず、注文ごとに上段1周（3分）で直接調理する。
+        "2402": { resource: "OVEN_UPPER", seconds: 180, prep: "検証用チキンにポテト・コーンを盛る", finish: "野菜ペースト・ガルムソースをかける" },
+        "2404": { resource: "OVEN_UPPER", seconds: 180, prep: "検証用チキンにピザソース・チーズ・ポテト・コーンを盛る", finish: "デミグラスソースをかける" },
         "2403": { resource: "OVEN_UPPER", seconds: 390, passes: 2, prep: "ハンバーグを鉄板にのせる", between: "ピザソース・チーズ・ポテト・コーンをのせる", finish: "デミグラスソース・パセリをかける" },
         "2406": { resource: "OVEN_UPPER", seconds: 390, passes: 2, passTrayUnits: [2, 1], prep: "ハンバーグと目玉焼き用の卵を別々の鉄板にのせる", between: "ポテト・コーンをのせ、卵を保温する", finish: "デミグラスソースと目玉焼きをのせる" },
         "2407": { resource: "OVEN_UPPER", seconds: 390, passes: 2, passTrayUnits: [2, 1], prep: "ハンバーグと目玉焼き用の卵を別々の鉄板にのせる", between: "ポテト・コーンをのせ、卵を保温する", finish: "野菜ペースト・ガルムソース・目玉焼きをのせる" },
@@ -59,6 +65,9 @@
         "3214": { resource: "OVEN_UPPER", seconds: 180, prep: "シナモンフォッカチオを焼く", finish: "フロアでミルクジェラートとスプーンを添える" }
     };
 
+    const PASTA_BOIL_SECONDS = 180;
+    const SAUCE_IH_SECONDS = 60;
+    const TWO_PASS_HAMBURGERS = new Set(["2403", "2406", "2407"]);
     const PASTA_SAUCE = {
         "2303": "塩オイルソース・フライドガーリック・唐辛子を炒める",
         "2317": "塩オイルソース・フライドガーリック・唐辛子を炒める",
@@ -83,7 +92,7 @@
         "1423": "ハモン・セラーヌとモッツァレラ2個を盛り、パセリをかける"
     };
     const DORIA_CODES = new Set(["2101", "2103", "2108", "2110", "2115"]);
-    const LONG_MEAT_CODES = new Set(["SYS_CHICKEN", "2402", "2404"]);
+    const LONG_MEAT_CODES = new Set(["SYS_CHICKEN"]);
     const LOWER_STARTER_CODES = new Set(["1401", "1402", "1452", "1405", "1410"]);
     const LOWER_MEAT_CODES = new Set(["2418"]);
     const UPPER_TWO_PASS_MEAT_CODES = new Set(["2403", "2406", "2407", "2417"]);
@@ -103,6 +112,7 @@
         OVEN_CHAIN: 1,
         OVEN_UPPER: 2,
         PASTA: 3,
+        IH: 4,
         HEAT: 4,
         HOT_PLATING: 5,
         COLD_PREP: 6,
@@ -260,6 +270,7 @@
         const timeLabel = passes === 2 ? "3:00×2＋中間0:30" : singlePassLabel;
         return withSteps({
             resource: entry.resource,
+            twoPassHamburger: TWO_PASS_HAMBURGERS.has(code),
             resourceLabel: `${ovenName}オーブン ${timeLabel}`,
             durationSeconds: entry.seconds,
             durationSource: passes === 2 ? "timetable-with-interpass" : "timetable-equipment",
@@ -271,20 +282,20 @@
         }, steps);
     }
 
-    function timetablePastaRecipe(code) {
+    function timetablePastaRecipe(code, category) {
         const sauce = PASTA_SAUCE[code];
-        if (!sauce && !TARAKO_PASTA_CODES.has(code)) return null;
+        if (!sauce && !TARAKO_PASTA_CODES.has(code) && category !== "pasta" && !/^23\d{2}$/.test(code)) return null;
         const penne = code === "2325" || code === "2328";
         const noodle = penne ? "ペンネ" : "スパゲッティ";
         const steps = [
             { id: "noodle-prep", phase: "PREP", instruction: `${noodle}をテボに入れる` },
             { id: "noodle-in", phase: "IN", instruction: `${noodle}を茹で始める` },
-            { id: "noodle-heat", phase: "HEAT", instruction: `${noodle}を茹でる`, durationSeconds: 60 }
+            { id: "noodle-heat", phase: "HEAT", instruction: `${noodle}を茹でる`, durationSeconds: PASTA_BOIL_SECONDS }
         ];
         if (sauce) {
             steps.push({
                 id: "sauce-heat", phase: "HEAT", instruction: `${sauce}（麺と並行）`,
-                durationSeconds: 60, dependsOn: ["noodle-in"]
+                durationSeconds: SAUCE_IH_SECONDS, dependsOn: ["noodle-in"]
             });
         }
         steps.push({
@@ -300,11 +311,13 @@
         );
         return withSteps({
             resource: "PASTA",
-            resourceLabel: sauce ? "麺1:00＋ソース1:00（並行）" : "麺1:00＋盛付",
-            durationSeconds: 60,
+            needsSauceIH: Boolean(sauce),
+            sauceSeconds: sauce ? SAUCE_IH_SECONDS : 0,
+            resourceLabel: sauce ? "麺3:00＋ソース1:00（並行）" : "麺3:00＋盛付",
+            durationSeconds: PASTA_BOIL_SECONDS,
             durationSource: "timetable-equipment",
             trayUnits: 1, passes: 1,
-            instruction: sauce ? "麺とソースを並行開始" : "麺を茹でてタラコソースを盛り付ける"
+            instruction: sauce ? "麺とソースを並行開始" : `麺を茹でて${finish}`
         }, steps);
     }
 
@@ -320,7 +333,7 @@
         const oven = timetableOvenRecipe(code);
         if (oven) return oven;
 
-        const pasta = timetablePastaRecipe(code);
+        const pasta = timetablePastaRecipe(code, category);
         if (pasta) return pasta;
 
         if (COLD_PLATES[code]) {
@@ -337,7 +350,7 @@
 
         if (code === "1403") {
             return withSteps({
-                resource: "HEAT", resourceLabel: "IH 1:30",
+                resource: "IH", resourceLabel: "IH 1:30",
                 durationSeconds: 90, durationSource: "timetable-equipment",
                 trayUnits: 1, passes: 1, instruction: "ソース・ほうれん草・パンチェッタをIHで加熱"
             }, [
@@ -371,15 +384,6 @@
                 { id: "rice", phase: "TOPPING", instruction: "ライスを盛る" },
                 { id: "serve", phase: "SERVE", instruction: "提供する" }
             ]);
-        }
-
-        if (category === "pasta") {
-            return {
-                resource: "PASTA", resourceLabel: "麺調理（マスタ目安）",
-                durationSeconds: Math.round(fallbackMinutes * 60),
-                durationSource: "menu-master-estimate", provisional: true,
-                trayUnits: 1, passes: 1, instruction: "麺を茹でてソースを合わせる"
-            };
         }
 
         if (station === "kitchen" && fallbackMinutes >= 5) {
@@ -444,7 +448,7 @@
         if (LOWER_MEAT_CODES.has(code)) return { sequence: 4, label: "下段の肉料理" };
         if (UPPER_TWO_PASS_MEAT_CODES.has(code)) return { sequence: 5, label: "上段2周の肉料理" };
         if (UPPER_STARTER_CODES.has(code)) return { sequence: 6, label: "スープ・上段の前菜" };
-        if (recipe.resource === "PASTA" || recipe.resource === "HEAT" || recipe.resource === "HOT_PLATING") {
+        if (["PASTA", "IH", "HEAT", "HOT_PLATING"].includes(recipe.resource)) {
             return { sequence: 6, label: "麺・温製（別設備で並行）" };
         }
         if (PIZZA_BREAD_CODES.has(code)) return { sequence: 7, label: "ピザ・パン" };
@@ -460,7 +464,7 @@
         const code = normalizeCode(item);
         const stage = cookingStage(item, recipe);
         if (/^12\d{2}$/.test(code) || COLD_PLATES[code] ||
-            recipe.resource === "PASTA" || recipe.resource === "HEAT" || recipe.resource === "HOT_PLATING") {
+            ["PASTA", "IH", "HEAT", "HOT_PLATING"].includes(recipe.resource)) {
             return { sequence: 0, label: "別設備で並行", parallel: true };
         }
         if (stage.sequence === 1) return { sequence: 1, label: "時間のかかる肉料理", parallel: false };
@@ -552,8 +556,22 @@
         return stableCompare(a.itemId ?? a.itemIndex, b.itemId ?? b.itemIndex);
     }
 
+    // 辛いチキンとドリアは下段、コーンのピザは上段。再整理時には投入済みの品も数える。
+    function parallelPizzaTickets(items, locked) {
+        const menus = new Map();
+        for (const item of [...items, ...locked]) {
+            const code = normalizeCode(item);
+            if (item.orderId == null || !["1401", "2101", "2206"].includes(code)) continue;
+            const key = episodeKey(item);
+            if (!menus.has(key)) menus.set(key, new Set());
+            menus.get(key).add(code);
+        }
+        return new Set([...menus].filter(([, codes]) => codes.size === 3).map(([key]) => key));
+    }
+
     // 別注文を同じ卓だけで束ねず、伝票内の長い工程を起点に短い工程を部分的に遅らせる。
     function prepare(items, nowMs, settings) {
+        const parallelTickets = parallelPizzaTickets(items, settings.lockedOvenItems || []);
         const enriched = items.map((item, index) => {
             const recipe = resolveRecipe(item);
             const prepLeadSeconds = preparationLeadSeconds(item, recipe);
@@ -648,7 +666,11 @@
             const wave = cookingWave(task, task._recipe);
             const officialMethod = task._officialMethod;
             const workGroup = workGroups.get(task._episode) || { number: 1, ticketCount: 1, totalGroups: 1 };
-            const waveRank = officialMethod.parallel ? 0 :
+            const parallelPizza = !task._arrivalMode && (
+                (normalizeCode(task) === "2206" && parallelTickets.has(task._episode)) ||
+                settings._parallelPizzaIndexes?.has(task._inputIndex) === true
+            );
+            const waveRank = officialMethod.parallel || parallelPizza ? 0 :
                 (officialRankBySequence.get(officialMethod.sequence) ?? 0);
             const waveLaunchSeconds = officialMethod.parallel || settings.orderingStrategy === "arrival" ?
                 task._prepLeadSeconds :
@@ -672,7 +694,7 @@
                     episodeSyncAlignment * (episodeCriticalSeconds - task._recipe.durationSeconds));
             const maxSynchronizationStartSeconds = Math.max(
                 itemNotBeforeSeconds,
-                waveLaunchSeconds + settings.maxSynchronizationHoldSeconds
+                waveLaunchSeconds + (parallelPizza ? 0 : settings.maxSynchronizationHoldSeconds)
             );
             const desiredStartSeconds = Math.max(
                 itemNotBeforeSeconds,
@@ -686,6 +708,7 @@
             return {
                 ...task,
                 _earlySnack: earlySnack,
+                _parallelPizza: parallelPizza,
                 _officialMethod: officialMethod,
                 _cookingStage: stage,
                 _cookingWave: wave,
@@ -762,17 +785,15 @@
             if (!Number.isInteger(usedUnits) || usedUnits < 1 || usedUnits > 2) {
                 throw new RangeError(`${resource} の固定予約レーン数が不正です`);
             }
-            byTime.set(time, (byTime.get(time) || 0) + usedUnits);
+            const slot = byTime.get(time) || { time, usedUnits: 0, fixed: true, lane: reservation.lane };
+            slot.usedUnits += usedUnits;
+            byTime.set(time, slot);
         }
 
-        const reservations = [...byTime]
-            .map(([time, usedUnits]) => {
-                if (usedUnits > 2) {
-                    throw new RangeError(`${resource} の固定予約が2レーンを超えています`);
-                }
-                return { time, usedUnits, fixed: true };
-            })
-            .sort((a, b) => a.time - b.time);
+        const reservations = [...byTime.values()].sort((a, b) => a.time - b.time);
+        if (reservations.some(slot => slot.usedUnits > 2)) {
+            throw new RangeError(`${resource} の固定予約が2レーンを超えています`);
+        }
 
         for (let index = 1; index < reservations.length; index += 1) {
             if (reservations[index].time - reservations[index - 1].time < feedSeconds - 1e-9) {
@@ -812,59 +833,38 @@
         return undefined;
     }
 
-    function canPlacePasses(task, firstStartSeconds, slots, feedSeconds) {
-        const starts = passStarts(task, firstStartSeconds);
-
-        for (let index = 0; index < starts.length; index += 1) {
-            const units = task._recipe.passTrayUnits?.[index] || task._recipe.trayUnits || 1;
-            for (let other = index + 1; other < starts.length; other += 1) {
-                if (Math.abs(starts[index] - starts[other]) < feedSeconds - 1e-9) return false;
-            }
-
-            const position = slotPosition(slots, starts[index]);
-            const nearby = slots.slice(Math.max(0, position - 1), Math.min(slots.length, position + 2));
-            for (const slot of nearby) {
-                const distance = Math.abs(starts[index] - slot.time);
-                if (sameTime(starts[index], slot.time)) {
-                    if (slot.usedUnits + units > 2) return false;
-                } else if (distance < feedSeconds - 1e-9) {
-                    return false;
-                }
+    // 各周で衝突する直前・直後の予約だけを見る。次の予約に相乗り可能なら
+    // その時刻まで、満杯なら投入間隔の分だけ先へ進める。それより手前には合法な枠がない。
+    function nextPassBoundary(recipe, offsets, start, slots, pitch) {
+        let next = start;
+        for (let index = 0; index < offsets.length; index++) {
+            const offset = offsets[index];
+            const time = start + offset;
+            const units = recipe.passTrayUnits?.[index] || recipe.trayUnits || 1;
+            const position = slotPosition(slots, time);
+            for (let i = Math.max(0, position - 1); i <= position && i < slots.length; i++) {
+                const slot = slots[i];
+                if (Math.abs(slot.time - time) >= pitch - 1e-9) continue;
+                const canShare = slot.usedUnits + units <= 2;
+                if (sameTime(slot.time, time) && canShare) continue;
+                const boundary = canShare && slot.time > time ? slot.time : slot.time + pitch;
+                next = Math.max(next, boundary - offset);
             }
         }
-
-        return true;
+        return next;
     }
 
-    // 予約の境界を候補にして投入可能な最早時刻を探し、無制限な時刻刻みの探索を避ける。
     function earliestFeasibleStart(task, minimumStartSeconds, slots, feedSeconds) {
-        const minimum = Math.max(0, minimumStartSeconds);
         const offsets = passStarts(task, 0);
-        const candidates = new Set([minimum]);
-
-        // A first pass can either share an existing feed position or start at the
-        // first legal point after it. These boundaries contain the earliest
-        // feasible answer for every existing reservation and every later pass.
-        for (const slot of slots) {
-            for (const offset of offsets) {
-                const sharedStart = slot.time - offset;
-                const afterStart = slot.time + feedSeconds - offset;
-                if (sharedStart >= minimum - 1e-9) candidates.add(Math.max(minimum, sharedStart));
-                if (afterStart >= minimum - 1e-9) candidates.add(Math.max(minimum, afterStart));
-            }
+        if (offsets.some((offset, i) => i && offset - offsets[i - 1] < feedSeconds - 1e-9)) {
+            throw new RangeError("オーブンの周回時間が投入間隔より短くなっています");
         }
-
-        const ordered = [...candidates].sort((a, b) => a - b);
-        for (const candidate of ordered) {
-            if (canPlacePasses(task, candidate, slots, feedSeconds)) return candidate;
-        }
-
-        // The boundary set above should always yield a result. Keep a bounded
-        // fallback for malformed external reservations rather than hanging KDS.
-        let candidate = ordered[ordered.length - 1] || minimum;
-        for (let attempt = 0; attempt < slots.length * 4 + 16; attempt += 1) {
-            candidate += feedSeconds;
-            if (canPlacePasses(task, candidate, slots, feedSeconds)) return candidate;
+        let start = Math.max(0, minimumStartSeconds);
+        // 同じ予約と周回の組につき、相乗りと通過後の最大2境界。
+        for (let step = 0; step <= 2 * slots.length * offsets.length; step++) {
+            const next = nextPassBoundary(task._recipe, offsets, start, slots, feedSeconds);
+            if (next === start) return start;
+            start = next;
         }
         throw new Error("オーブン投入枠を確保できませんでした");
     }
@@ -878,7 +878,8 @@
             const units = task._recipe.passTrayUnits?.[index] || task._recipe.trayUnits || 1;
             let slot = slotAt(slots, start);
             const usedBefore = slot ? slot.usedUnits : 0;
-            lanes.push(units === 2 ? "左右" : String(usedBefore + 1));
+            // 再整理時にはレーン2だけが予約済みのケースもある。
+            lanes.push(units === 2 ? "左右" : usedBefore && Number(slot.lane) !== 2 ? "2" : "1");
             if (slot) {
                 slot.usedUnits += units;
             } else {
@@ -917,27 +918,44 @@
                 ovenPassLanes: reservation.lanes,
                 lane: reservation.units[0] === 2 ? "左右" : reservation.lanes[0]
             });
-            remaining.splice(remaining.indexOf(task), 1);
+            if (!settings.packingOrder) remaining.splice(remaining.indexOf(task), 1);
         }
 
-        while (remaining.length) {
+        // 2周目を含めて先に枠を確保し、後続の皿は先頭から空きを探し直す。
+        // 先頭の皿が両レーンを必要とする場合も、手前の片側の空きを捨てない。
+        if (settings.packingOrder) {
+            remaining.sort((a, b) => {
+                if (settings.packingOrder === "stable") {
+                    const advanceA = a._advanceSeconds[a._unitIndex];
+                    const advanceB = b._advanceSeconds[b._unitIndex];
+                    return a._feedRank - b._feedRank ||
+                        (a._previousStarts[a._unitIndex] - advanceA) - (b._previousStarts[b._unitIndex] - advanceB) ||
+                        advanceB - advanceA;
+                }
+                const bothTwoPass = a._recipe.passes === 2 && b._recipe.passes === 2;
+                if (bothTwoPass && (a._slackSeconds < 0) === (b._slackSeconds < 0)) {
+                    const width = a._recipe.trayUnits - b._recipe.trayUnits;
+                    if (width) return settings.packingOrder === "narrow" ? width : -width;
+                }
+                return priorityCompare(a, b);
+            });
+            for (const task of remaining) {
+                const start = earliestFeasibleStart(task, Math.max(notBefore, task._desiredStartSeconds),
+                    slots, feedSeconds);
+                scheduleAt(task, start);
+            }
+        } else {
+            remaining.sort(priorityCompare);
+        }
+
+        while (!settings.packingOrder && remaining.length) {
             const earliestDesired = Math.max(
                 notBefore,
                 Math.min(...remaining.map(task => task._desiredStartSeconds))
             );
             cursorSeconds = Math.max(cursorSeconds, earliestDesired);
 
-            let available = remaining
-                .filter(task => Math.max(notBefore, task._desiredStartSeconds) <= cursorSeconds + 1e-9)
-                .sort(priorityCompare);
-            if (!available.length) {
-                cursorSeconds = earliestDesired;
-                available = remaining
-                    .filter(task => Math.max(notBefore, task._desiredStartSeconds) <= cursorSeconds + 1e-9)
-                    .sort(priorityCompare);
-            }
-
-            const seed = available[0];
+            const seed = remaining.find(task => task._desiredStartSeconds <= cursorSeconds + 1e-9);
             const seedStart = earliestFeasibleStart(
                 seed,
                 Math.max(cursorSeconds, seed._desiredStartSeconds, notBefore),
@@ -947,10 +965,14 @@
             scheduleAt(seed, seedStart);
 
             if (seed._recipe.trayUnits === 1) {
-                const partner = available
-                    .filter(task => task !== seed && task._recipe.trayUnits === 1)
-                    .sort((a, b) => partnerCompare(seed, a, b))
-                    .find(task => canPlacePasses(task, seedStart, slots, feedSeconds));
+                let partner;
+                for (const task of remaining) {
+                    if (task._recipe.trayUnits !== 1 || task._desiredStartSeconds > cursorSeconds + 1e-9 ||
+                        (partner && partnerCompare(seed, task, partner) >= 0)) continue;
+                    if (nextPassBoundary(task._recipe, passStarts(task, 0), seedStart, slots, feedSeconds) === seedStart) {
+                        partner = task;
+                    }
+                }
                 if (partner) scheduleAt(partner, seedStart);
             }
 
@@ -994,6 +1016,11 @@
         }
 
         const scheduled = [...scheduledByInput.values()];
+        indexOvenBatches(scheduled);
+        return scheduled;
+    }
+
+    function indexOvenBatches(scheduled) {
         scheduled.forEach(task => {
             task.ovenFeedEvents.sort((a, b) =>
                 a.startSeconds - b.startSeconds || a.pass - b.pass || a.unit - b.unit
@@ -1011,26 +1038,145 @@
             task.batchNumber = batchByStart.get(task.scheduleStartSeconds);
         });
 
-        return scheduled;
     }
 
-    // オーブン以外は開始可能時刻の下限を守るモデル。未計測の人員・設備容量を厳密に再現する処理ではない。
-    function scheduleOther(tasks, resource, settings) {
-        const notBefore = resourceNotBeforeSeconds(settings, resource);
-        return [...tasks]
-            .sort((a, b) => {
-                if (a._desiredStartSeconds !== b._desiredStartSeconds) {
-                    return a._desiredStartSeconds - b._desiredStartSeconds;
+    // 減設前の計画で台数外のレーンが使用中なら、その作業が終わるまで新しい枠を重ねない。
+    function stationAvailability(settings, resource) {
+        const capacity = settings.stationCapacity[resource];
+        const busy = settings.stationBusyUntilSeconds?.[resource] || [];
+        const floor = Math.max(resourceNotBeforeSeconds(settings, resource),
+            busy.slice(capacity).reduce((max, value) => Math.max(max, Number(value) || 0), 0));
+        return Array.from({ length: capacity }, (_, index) => Math.max(floor, Number(busy[index]) || 0));
+    }
+
+    // 伝票内のパスタがちょうど2皿なら、2明細でも旧形式の数量2でも一組で予約する。
+    function pastaPairs(queue, settings, ovens) {
+        const tickets = new Map();
+        for (const task of queue) {
+            if (task._recipe.resource !== "PASTA" || task.pastaPair === false) continue;
+            if (!tickets.has(task._episode)) tickets.set(task._episode, []);
+            tickets.get(task._episode).push(task);
+        }
+        const pairs = new Map();
+        const secondPasses = new Map(Object.entries(settings.episodeHamburgerPasses || {}));
+        for (const row of ovens) {
+            if (!row._recipe.twoPassHamburger || !tickets.has(row._episode)) continue;
+            const times = row.ovenFeedEvents.filter(event => event.pass === 2).map(event => event.startSeconds);
+            secondPasses.set(row._episode, [...(secondPasses.get(row._episode) || []), ...times]);
+        }
+        for (const [episode, rows] of tickets) {
+            if (rows.reduce((sum, row) => sum + Math.max(1, Number(row.qty) || 1), 0) !== 2) continue;
+            const units = [rows[0], rows[1] || rows[0]];
+            const sauces = units.filter(row => row._recipe.needsSauceIH).length;
+            const passes = secondPasses.get(episode);
+            // 3名分の主菜。準備時間と既存予約は守り、任意の同期待ちより2周目を優先する。
+            if (passes?.length === 1 && rows.every(row => Number(row.guestCount) === 3)) {
+                for (const row of rows) {
+                    row._hamburgerPass = passes[0];
+                    row._desiredStartSeconds = Math.max(passes[0], row._waveLaunchSeconds, Number(row.notBeforeSeconds) || 0);
                 }
-                return priorityCompare(a, b);
-            })
-            .map((task, index) => ({
-                ...task,
-                scheduleStartSeconds: Math.max(notBefore, task._desiredStartSeconds),
-                scheduleFinishSeconds: Math.max(notBefore, task._desiredStartSeconds) + task._recipe.durationSeconds,
-                batchNumber: index + 1,
-                lane: "-"
-            }));
+            }
+            if (settings.stationCapacity.PASTA < 2 || settings.stationCapacity.IH < sauces) continue;
+            pairs.set(rows[0], { units, sauces });
+        }
+        return pairs;
+    }
+
+    // テボとソース用IHは同時に予約する。IH待ちでテボだけを先に占有しない。
+    function scheduleOther(tasks, resource, settings, ovens = []) {
+        const readyOrder = (a, b) => a._desiredStartSeconds - b._desiredStartSeconds || priorityCompare(a, b);
+        const capacity = settings.stationCapacity[resource];
+        if (!Number.isInteger(capacity) || capacity < 1) {
+            const notBefore = resourceNotBeforeSeconds(settings, resource);
+            return [...tasks].sort(readyOrder).map((task, index) => {
+                const start = Math.max(notBefore, task._desiredStartSeconds);
+                return { ...task, scheduleStartSeconds: start,
+                    scheduleFinishSeconds: start + task._recipe.durationSeconds, batchNumber: index + 1, lane: "-" };
+            });
+        }
+        const free = stationAvailability(settings, resource);
+        const ih = resource === "PASTA" ? stationAvailability(settings, "IH") : null;
+        let queue = [...tasks].sort(readyOrder).map(task => ({
+            ...task, stationEvents: [], scheduleStartSeconds: Infinity, scheduleFinishSeconds: 0, lane: "-"
+        }));
+        const pairs = ih && settings.orderingStrategy !== "arrival" ? pastaPairs(queue, settings, ovens) : new Map();
+        if (ih) queue.sort(readyOrder);
+        if (pairs.size) {
+            const paired = new Set([...pairs.values()].flatMap(pair => pair.units));
+            queue = queue.filter(task => !paired.has(task) || pairs.has(task));
+        }
+        const scheduled = [];
+        const linked = new Set(queue.filter(row => row._hamburgerPass != null && pairs.has(row)));
+        function reserve(task, start) {
+            const lanes = task._recipe.resource === "IH" ? ih : free;
+            const lane = lanes.indexOf(Math.min(...lanes));
+            const finish = start + task._recipe.durationSeconds;
+            lanes[lane] = finish;
+            const event = { lane: lane + 1, startSeconds: start, finishSeconds: finish };
+            if (task._recipe.needsSauceIH) {
+                const burner = ih.indexOf(Math.min(...ih));
+                ih[burner] = start + task._recipe.sauceSeconds;
+                event.ihLane = burner + 1;
+            }
+            if (!task.stationEvents.length) {
+                task.scheduleStartSeconds = start;
+                task.batchNumber = scheduled.length + 1;
+                scheduled.push(task);
+            }
+            task.stationEvents.push(event);
+            task.scheduleFinishSeconds = finish;
+        }
+        while (queue.length) {
+            const ready = Math.min(...free);
+            const ihReady = ih ? Math.min(...ih) : 0;
+            const secondBasket = pairs.size ? [...free].sort((a, b) => a - b)[1] : 0;
+            const secondBurner = pairs.size ? [...ih].sort((a, b) => a - b)[1] : 0;
+            const pairStart = pair => Math.max(secondBasket, ...pair.units.map(unit => unit._desiredStartSeconds),
+                pair.sauces === 2 ? secondBurner : pair.sauces === 1 ? ihReady : 0);
+            const anchor = linked.values().next().value;
+            const target = anchor ? pairStart(pairs.get(anchor)) : Infinity;
+            const spareBaskets = anchor ? free.filter(t => t <= target).length - 2 : 0;
+            const spareBurners = anchor ? ih.filter(t => t <= target).length - pairs.get(anchor).sauces : 0;
+            let next = 0, start = Infinity;
+            for (let i = 0; i < queue.length && queue[i]._desiredStartSeconds <= start; i++) {
+                const a = queue[i], b = queue[next];
+                const recipe = a._recipe;
+                let time = Math.max(a._desiredStartSeconds, recipe.resource === "IH" ? ihReady : ready,
+                    recipe.needsSauceIH ? ihReady : 0);
+                const pair = pairs.get(a);
+                if (pair) time = pairStart(pair);
+                // 2周目までに空く設備と、同時投入に使わない余剰枠は他の注文に使える。
+                if (anchor && a !== anchor) {
+                    const baskets = recipe.resource === "IH" ? 0 : pair ? 2 : 1;
+                    const burners = recipe.resource === "IH" ? 1 : pair?.sauces ?? Number(recipe.needsSauceIH);
+                    const ihDuration = recipe.resource === "IH" ? recipe.durationSeconds : recipe.sauceSeconds;
+                    if (baskets > spareBaskets && time + recipe.durationSeconds > target) continue;
+                    if (burners > spareBurners && time + ihDuration > target) continue;
+                }
+                if (time < start) {
+                    next = i;
+                    start = time;
+                } else if (time === start && settings.packingOrder) {
+                    const overdue = Number(b._slackSeconds < 0) - Number(a._slackSeconds < 0);
+                    const duration = recipe.durationSeconds - b._recipe.durationSeconds;
+                    if ((overdue || duration || priorityCompare(a, b)) < 0) next = i;
+                }
+            }
+            const task = queue[next];
+            const pair = pairs.get(task);
+            if (pair) {
+                for (const unit of pair.units) {
+                    unit._pairedStartSeconds = start;
+                    reserve(unit, start);
+                }
+                linked.delete(task);
+                pairs.delete(task);
+            } else {
+                reserve(task, start);
+            }
+            if (task.stationEvents.length >= Math.max(1, Number(task.qty) || 1)) queue.splice(next, 1);
+        }
+        return scheduled;
     }
 
     function chainPassRecipe(recipe, resource, durationSeconds) {
@@ -1171,7 +1317,8 @@
     function scheduleResources(tasks, settings) {
         const byResource = new Map();
         for (const task of tasks) {
-            const key = task._recipe.resource;
+            // 加熱ソースが使うIHと単品のIH調理は、同じキューで枠を割り当てる。
+            const key = task._recipe.resource === "IH" ? "PASTA" : task._recipe.resource;
             if (!byResource.has(key)) byResource.set(key, []);
             byResource.get(key).push(task);
         }
@@ -1195,9 +1342,13 @@
                 scheduled.push(...scheduleOven(resourceTasks, resource, settings.upperFeedSeconds, settings));
             } else if (resource === "OVEN_LOWER") {
                 scheduled.push(...scheduleOven(resourceTasks, resource, settings.lowerFeedSeconds, settings));
-            } else {
+            } else if (resource !== "PASTA") {
                 scheduled.push(...scheduleOther(resourceTasks, resource, settings));
             }
+        }
+        // 麺はオーブンの実際の2周目が確定してから割り付ける。
+        if (byResource.has("PASTA")) {
+            scheduled.push(...scheduleOther(byResource.get("PASTA"), "PASTA", settings, scheduled));
         }
         return scheduled;
     }
@@ -1312,7 +1463,7 @@
                 );
             }
             const courseStartFloor = task => {
-                if (!PIZZA_CODES.has(normalizeCode(task))) return 0;
+                if (task._parallelPizza || !PIZZA_CODES.has(normalizeCode(task))) return 0;
                 const starterFinish = starterFinishByEpisode.get(task._episode) || 0;
                 if (starterFinish <= 0) return 0;
                 return Math.max(
@@ -1416,28 +1567,174 @@
         const bounds = new Map();
         for (const task of scheduled) {
             const current = bounds.get(task._episode) || { first: Infinity, last: 0 };
-            current.first = Math.min(current.first, task.scheduleFinishSeconds);
+            current.first = Math.min(current.first, task.scheduleStartSeconds + task._recipe.durationSeconds);
             current.last = Math.max(current.last, task.scheduleFinishSeconds);
             bounds.set(task._episode, current);
         }
         return bounds;
     }
 
-    function planWaitMetrics(plan) {
+    // 1明細5皿の場合も、最後の皿の完成時刻を5回足さない。2周目は同じ皿なので除外。
+    function dishFinishSeconds(item) {
+        if (item.ovenFeedEvents?.length) {
+            return item.ovenFeedEvents.filter(event => event.pass === 1)
+                .map(event => event.startSeconds + item.recipe.durationSeconds);
+        }
+        if (item.stationEvents?.length) return item.stationEvents.map(event => event.finishSeconds);
+        return Array(Math.max(1, Math.ceil(Number(item.qty) || 1))).fill(item.scheduleFinishSeconds);
+    }
+
+    function planWaitMetrics(plan, nowMs) {
         const first = Object.values(plan.firstDishSecondsByOrder);
         const last = Object.values(plan.lastDishSecondsByOrder).sort((a, b) => a - b);
         const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+        let sum = 0, count = 0, finish = 0;
+        for (const item of plan.items) {
+            const age = Math.max(0, (nowMs - (Number(item.createdAtMs) || nowMs)) / 1000);
+            for (const seconds of dishFinishSeconds(item)) {
+                sum += age + seconds;
+                count++;
+                finish = Math.max(finish, seconds);
+            }
+        }
         return {
+            finish, dish: sum / count,
             first: mean(first),
             last: mean(last),
+            lateFirst: first.filter(t => t > plan.assumptions.firstBiteTargetMinutes * 60).length,
+            lateLast: last.filter(t => t > plan.assumptions.targetWaitMinutes * 60).length,
             p95: last[Math.ceil(last.length * 0.95) - 1],
             worst: last[last.length - 1]
         };
     }
 
-    // Compare schedules on the same pending orders. A faster average is accepted
-    // only when the first plate and the tail of the queue stay within guardrails.
-    function scheduleAdaptive(items, options) {
+    // 通常は各皿を遅らせずに空き枠を詰める。前菜を先行させる候補では上下段をセットで再計算する。
+    // 二段をまたぐ焼成は既存の連続枠をそのまま使う。
+    function closeGaps(context, { pizzaEpisodes, oneSlot, pairedSlots, twoPassFirst } = {}) {
+        const { synchronized, settings } = context;
+        const rows = synchronized.scheduled.map(task => ({
+            ...task, _desiredStartSeconds: Math.max(task._waveLaunchSeconds, Number(task.notBeforeSeconds) || 0)
+        }));
+        const work = [];
+        const available = new Map();
+        function lanes(resource) {
+            if (!available.has(resource)) available.set(resource, stationAvailability(settings, resource));
+            return available.get(resource);
+        }
+        const alignPasta = rows.some(row => row._hamburgerPass != null);
+        const pastaAndIH = row => ["PASTA", "IH"].includes(row._recipe.resource);
+        for (const row of rows) {
+            const resource = row._recipe.resource;
+            if (resource.startsWith("OVEN_")) continue;
+            if (alignPasta && pastaAndIH(row)) continue;
+            if (!row.stationEvents) {
+                row.scheduleStartSeconds = Math.max(row._desiredStartSeconds, resourceNotBeforeSeconds(settings, resource));
+                row.scheduleFinishSeconds = row.scheduleStartSeconds + row._recipe.durationSeconds;
+                continue;
+            }
+            row.stationEvents = row.stationEvents.map(event => ({ ...event }));
+            for (const event of row.stationEvents) work.push({ event, row });
+            row.scheduleStartSeconds = Infinity;
+            row.scheduleFinishSeconds = 0;
+        }
+        // 片方のレーンだけを詰めると、もう片方の予約を追い越すため、元の時刻順に両方を更新する。
+        work.sort((a, b) => a.event.startSeconds - b.event.startSeconds);
+        for (const { event, row } of work) {
+            const free = lanes(row._recipe.resource);
+            const ih = event.ihLane ? lanes("IH") : null;
+            // 空き枠を詰める候補でも、同時提供の片方だけを前倒ししない。
+            event.startSeconds = Math.max(row._pairedStartSeconds ?? row._desiredStartSeconds, free[event.lane - 1],
+                ih ? ih[event.ihLane - 1] : 0);
+            event.finishSeconds = event.startSeconds + row._recipe.durationSeconds;
+            free[event.lane - 1] = event.finishSeconds;
+            if (ih) ih[event.ihLane - 1] = event.startSeconds + row._recipe.sauceSeconds;
+            row.scheduleStartSeconds = Math.min(row.scheduleStartSeconds, event.startSeconds);
+            row.scheduleFinishSeconds = Math.max(row.scheduleFinishSeconds, event.finishSeconds);
+        }
+
+        if (!rows.some(row => row._recipe.resource === "OVEN_CHAIN")) {
+            const starters = new Map();
+            for (const resource of ["OVEN_LOWER", "OVEN_UPPER"]) {
+                const group = rows.filter(row => row._recipe.resource === resource);
+                if (!group.length) continue;
+                const lower = resource === "OVEN_LOWER";
+                const pitch = lower ? settings.lowerFeedSeconds : settings.upperFeedSeconds;
+                const previous = new Map();
+                for (const row of group) {
+                    const paired = lower && pizzaEpisodes?.has(row._episode) && LOWER_STARTER_CODES.has(normalizeCode(row));
+                    const urgent = (paired && !oneSlot) || (!lower && twoPassFirst && row._recipe.passes === 2);
+                    const reorder = lower ? pizzaEpisodes : twoPassFirst;
+                    row._feedRank = !reorder || row._slackSeconds < 0 ? 0 : urgent ? 1 : 2;
+                    // 順番の比較キーだけを1枠前にする。実際の時刻は予約・準備を含めて改めて決める。
+                    row._previousStarts = row.ovenFeedEvents.filter(e => e.pass === 1).map(e => e.startSeconds);
+                    row._advanceSeconds = row._previousStarts.map(start =>
+                        (paired && oneSlot) || (lower && pairedSlots?.has(start)) ? pitch : 0);
+                    previous.set(row._inputIndex, row);
+                    if (!row._parallelPizza && PIZZA_CODES.has(normalizeCode(row))) {
+                        const firstCourse = Math.max(lockedStarterFinishSeconds(settings, row),
+                            starters.get(row._episode) || 0);
+                        row._courseNotBeforeSeconds = firstCourse > 0 ? Math.max(0,
+                            firstCourse + settings.starterBeforePizzaGapSeconds - row._recipe.durationSeconds) : 0;
+                        row._desiredStartSeconds = Math.max(row._desiredStartSeconds, row._courseNotBeforeSeconds);
+                    }
+                }
+                const packed = scheduleOven(group, resource, pitch, { ...settings, packingOrder: "stable" });
+                if (pizzaEpisodes || (!lower && twoPassFirst) || packed.every(row => row.ovenFeedEvents.every(e => e.pass !== 1 ||
+                    e.startSeconds <= row._previousStarts[e.unit - 1]))) {
+                    for (const row of packed) Object.assign(previous.get(row._inputIndex), row);
+                }
+                for (const row of group) {
+                    if (LOWER_STARTER_CODES.has(normalizeCode(row))) {
+                        starters.set(row._episode, Math.max(starters.get(row._episode) || 0, row.scheduleFinishSeconds));
+                    }
+                }
+            }
+        }
+        if (alignPasta) {
+            // 詰め直しでハンバーグの時刻が動いたら、共有IHを含めて予約し直す。
+            const replanned = scheduleOther(rows.filter(pastaAndIH), "PASTA", settings, rows);
+            const byIndex = new Map(replanned.map(row => [row._inputIndex, row]));
+            for (const row of rows) {
+                if (pastaAndIH(row)) Object.assign(row, byIndex.get(row._inputIndex));
+            }
+        }
+        return { ...context, evaluatedTransitions: rows.length, synchronized: {
+            ...synchronized, scheduled: rows, spread: synchronizationSpread(rows)
+        }};
+    }
+
+    // 同じ伝票のドリアを先に投入し、次の秒からわかめサラダを盛り付ける。
+    // 下段が混んでいる場合や、後続の盛り付け枠を押し出す場合は待たせない。
+    function startWakameAfterDoria({ synchronized, settings }) {
+        const rows = synchronized.scheduled;
+        const cold = rows.filter(row => row._recipe.resource === "COLD_PREP");
+        let changed = false;
+        for (const salad of cold) {
+            if (normalizeCode(salad) !== "1205" || salad.orderId == null || Number(salad.qty) > 1) continue;
+            const doria = rows.find(row => row._episode === salad._episode && normalizeCode(row) === "2101");
+            if (!doria || doria.scheduleStartSeconds > doria._waveLaunchSeconds) continue;
+            const start = doria.scheduleStartSeconds + 1;
+            const finish = start + salad._recipe.durationSeconds;
+            if (start <= salad.scheduleStartSeconds || start - salad.scheduleStartSeconds > settings.maxSynchronizationHoldSeconds ||
+                finish > doria.scheduleFinishSeconds) continue;
+            const event = salad.stationEvents?.[0];
+            if (event) {
+                if (cold.some(other => other !== salad && other.stationEvents?.some(next =>
+                    next.lane === event.lane && next.startSeconds < finish && next.finishSeconds > start))) continue;
+                salad.stationEvents = [{ ...event, startSeconds: start, finishSeconds: finish }];
+            }
+            salad.scheduleStartSeconds = start;
+            salad.scheduleFinishSeconds = finish;
+            changed = true;
+        }
+        if (changed) synchronized.spread = synchronizationSpread(rows);
+        return changed;
+    }
+
+    // 従来の選択結果を基準にする。到着順はコース制約を持たないので比較専用。
+    function selectAdaptive(items, options) {
+        const nowMs = Number(options.nowMs) || Date.now();
+        options = { ...options, nowMs };
         const arrivalBaseline = scheduleKitchenItems(items, {
             ...options, orderingStrategy: "arrival", priorityStrategy: "legacy"
         });
@@ -1454,11 +1751,12 @@
                     syncAlignment: 0, starterSyncAlignment: 0, sideSyncAlignment: 0 } }
             ] : [])
         ].map(candidate => {
-            const plan = scheduleKitchenItems(items, { ...options, ...candidate.options });
-            return { ...candidate, plan, metrics: planWaitMetrics(plan) };
+            const context = buildSchedule(items, { ...options, ...candidate.options });
+            const plan = presentPlan(context);
+            return { ...candidate, context, plan, metrics: planWaitMetrics(plan, nowMs) };
         });
 
-        const baseline = planWaitMetrics(arrivalBaseline);
+        const baseline = planWaitMetrics(arrivalBaseline, nowMs);
         const firstBiteGuardSeconds = Math.max(
             baseline.first,
             (Number(options.firstBiteTargetMinutes) || DEFAULTS.firstBiteTargetMinutes) * 60 + 15
@@ -1472,8 +1770,67 @@
             (a.metrics.last + 0.2 * a.metrics.first) -
                 (b.metrics.last + 0.2 * b.metrics.first) ||
             a.metrics.first - b.metrics.first);
-        const selected = feasible[0] || candidates[0];
-        return {
+        const reference = feasible[0] || candidates[0];
+        function tryPacking(name, changes) {
+            const context = closeGaps(reference.context, changes);
+            const plan = presentPlan(context);
+            candidates.push({ name, context, plan, metrics: planWaitMetrics(plan, nowMs) });
+        }
+        tryPacking(reference.name + "-compact");
+        // 同じ伝票のピザが前菜の完成を待つ場合は、原因になっている下段の投入を早める案も試す。
+        const rows = reference.context.synchronized.scheduled;
+        const pizzaEpisodes = new Set(rows.filter(row => row._courseNotBeforeSeconds > 0 &&
+            PIZZA_CODES.has(normalizeCode(row))).map(row => row._episode));
+        const pairedStarters = rows.filter(row => pizzaEpisodes.has(row._episode) &&
+            LOWER_STARTER_CODES.has(normalizeCode(row)));
+        const pairedWait = pairedStarters.some(row =>
+            row.scheduleFinishSeconds > row._waveLaunchSeconds + row._recipe.durationSeconds);
+        if (pairedWait) tryPacking("starter-pair", { pizzaEpisodes });
+
+        // 上段が最後まで残るときだけ、他の伝票への影響が小さい局所的な入替も比較する。
+        const upperLast = rows.some(row => row._recipe.resource === "OVEN_UPPER" &&
+            row.scheduleFinishSeconds >= reference.metrics.finish - 0.001);
+        if (upperLast) {
+            const delayedSecondPass = rows.some(row => row._recipe.resource === "OVEN_UPPER" &&
+                row._recipe.passes === 2 && row.scheduleStartSeconds > row._waveLaunchSeconds);
+            if (pairedWait) {
+                tryPacking("starter-one-slot", { pizzaEpisodes, oneSlot: true });
+                const pairedSlots = new Set(pairedStarters.flatMap(row =>
+                    row.ovenFeedEvents.filter(event => event.pass === 1).map(event => event.startSeconds)));
+                tryPacking("starter-batch", { pizzaEpisodes, oneSlot: true, pairedSlots });
+            }
+            if (delayedSecondPass) {
+                tryPacking("two-pass-first", { twoPassFirst: true });
+                if (pairedWait) tryPacking("paired-two-pass", { pizzaEpisodes, oneSlot: true, twoPassFirst: true });
+            }
+        }
+        // 2周目を先に予約し、すきまを埋める案。初回2枚と初回1枚が混在する時だけ両順を試す。
+        const upperWidths = new Set(reference.plan.items
+            .filter(item => item.recipe.resource === "OVEN_UPPER" && item.recipe.passes === 2)
+            .map(item => item.recipe.trayUnits));
+        for (const packingOrder of upperWidths.size > 1 ? ["wide", "narrow"] : ["wide"]) {
+            const context = buildSchedule(items, {
+                ...options, priorityStrategy: "short-ticket", shortTicketAgeWeight: 1,
+                syncAlignment: 0, starterSyncAlignment: 0, sideSyncAlignment: 0,
+                maxSynchronizationHoldSeconds: 0, packingOrder
+            });
+            const plan = presentPlan(context);
+            candidates.push({ name: `fill-${packingOrder}`, context, plan, metrics: planWaitMetrics(plan, nowMs) });
+        }
+
+        // 全皿が揃うまでの残り時間と、注文からの待ち時間は別の指標。平均だけで長待ちを隠さない。
+        const guards = ["finish", "dish", "last", "lateFirst", "lateLast", "p95", "worst"];
+        const selected = [reference, ...candidates].filter(({ metrics: m }) =>
+            guards.every(key => m[key] <= reference.metrics[key] + 1e-9) &&
+            m.first <= Math.max(firstBiteGuardSeconds, reference.metrics.first)
+        ).sort(({ metrics: a }, { metrics: b }) =>
+            a.finish - b.finish || a.dish - b.dish || a.last - b.last ||
+            a.lateFirst - b.lateFirst || a.first - b.first)[0];
+        if (options.priorityStrategy === "hybrid" && startWakameAfterDoria(selected.context)) {
+            selected.plan = presentPlan(selected.context);
+            selected.metrics = planWaitMetrics(selected.plan, nowMs);
+        }
+        const plan = {
             ...selected.plan,
             evaluatedTransitions: arrivalBaseline.evaluatedTransitions + candidates.reduce((sum, candidate) =>
                 sum + candidate.plan.evaluatedTransitions, 0),
@@ -1481,11 +1838,180 @@
                 ...selected.plan.assumptions,
                 planPolicy: `adaptive-${selected.name}`,
                 adaptiveCandidates: candidates.length,
+                adaptiveReference: reference.metrics,
+                adaptiveSelected: selected.metrics,
                 adaptiveMeanFirstSeconds: Math.round(selected.metrics.first),
                 adaptiveMeanLastSeconds: Math.round(selected.metrics.last),
                 adaptiveFirstBiteGuardSeconds: Math.round(firstBiteGuardSeconds)
             }
         };
+        return { plan, context: selected.context };
+    }
+
+    // ほかの皿の予約は動かさず、ピザ1枚分だけ予約を外して上段の空きを探す。
+    function fillPizzaGaps(context, order) {
+        const { settings, synchronized } = context;
+        const upper = "OVEN_UPPER";
+        const scheduled = synchronized.scheduled.map(row => row._recipe.resource === upper ?
+            { ...row, ovenFeedEvents: row.ovenFeedEvents.slice() } : row);
+        const oven = scheduled.filter(row => row._recipe.resource === upper);
+        const byIndex = new Map(oven.map(row => [row._inputIndex, row]));
+        const fixed = [...(settings.fixedReservations || [])];
+        for (const row of scheduled) {
+            if (row._recipe.resource === "OVEN_CHAIN") fixed.push(...row.ovenFeedEvents);
+        }
+        let changed = false;
+        for (const { index, unit, earliest, wave } of order) {
+            const row = byIndex.get(index);
+            const at = row.ovenFeedEvents.findIndex(event => event.unit === unit);
+            const old = row.ovenFeedEvents[at];
+            if (earliest >= old.startSeconds) continue;
+            const reservations = fixed.slice();
+            for (const other of oven) {
+                for (const event of other.ovenFeedEvents) {
+                    if (event !== old) reservations.push({ ...event, resource: upper });
+                }
+            }
+            const slots = fixedReservations({ fixedReservations: reservations }, upper, settings.upperFeedSeconds);
+            const start = earliestFeasibleStart(row, earliest, slots, settings.upperFeedSeconds);
+            if (start >= old.startSeconds - 1e-9) continue;
+            const { lanes } = reserveTaskPasses(row, start, slots);
+            row.ovenFeedEvents[at] = { ...old, startSeconds: start, lane: lanes[0] };
+            row._parallelPizza = true;
+            row._courseNotBeforeSeconds = 0;
+            row._workWaveRank = 0;
+            row._waveLaunchSeconds = wave;
+            row.scheduleStartSeconds = Math.min(row.scheduleStartSeconds, start);
+            row.scheduleFinishSeconds = Math.max(...row.ovenFeedEvents.map(e => e.startSeconds)) +
+                row._recipe.durationSeconds;
+            changed = true;
+        }
+        if (!changed) return null;
+        indexOvenBatches(oven);
+        const next = { ...context, synchronized: {
+            ...synchronized, scheduled, spread: synchronizationSpread(scheduled)
+        }};
+        return { context: next, plan: presentPlan(next) };
+    }
+
+    // 表示順や商品名でなく、元の明細位置と皿番号を対応させる。2周目は同じ皿。
+    function finishByUnit(row) {
+        if (row.ovenFeedEvents) {
+            const finishes = [];
+            for (const event of row.ovenFeedEvents) {
+                if (event.pass === 1) finishes[event.unit - 1] = event.startSeconds + row._recipe.durationSeconds;
+            }
+            return finishes;
+        }
+        return row.stationEvents?.map(event => event.finishSeconds) ?? [row.scheduleFinishSeconds];
+    }
+
+    function scheduleHybrid(items, options) {
+        const nowMs = Number(options.nowMs) || Date.now();
+        const base = selectAdaptive(items, { ...options, nowMs });
+        const { settings, synchronized: { scheduled } } = base.context;
+        const firstStarter = new Map();
+        for (const row of scheduled) {
+            if (LOWER_STARTER_CODES.has(normalizeCode(row))) {
+                firstStarter.set(row._episode, Math.min(firstStarter.get(row._episode) ?? Infinity, row.scheduleStartSeconds));
+            }
+        }
+        for (const locked of settings.lockedOvenItems || []) {
+            if (LOWER_STARTER_CODES.has(normalizeCode(locked))) firstStarter.set(episodeKey(locked), 0);
+        }
+        const pizzas = scheduled.filter(row => row.orderId != null && !row._parallelPizza &&
+            PIZZA_CODES.has(normalizeCode(row)) && row._recipe.resource === "OVEN_UPPER" &&
+            row._recipe.passes === 1 && row._recipe.trayUnits === 1 &&
+            (firstStarter.has(row._episode) || lockedStarterFinishSeconds(settings, row) > 0))
+            .sort((a, b) => a._inputIndex - b._inputIndex);
+        if (!pizzas.length) return base.plan;
+
+        const deadlines = new Map(scheduled.map(row => [row._inputIndex, finishByUnit(row)]));
+        let best = base.plan, metrics = best.assumptions.adaptiveSelected, policy = "baseline";
+        let evaluated = best.evaluatedTransitions;
+        function consider(candidate, name) {
+            if (!candidate) return;
+            evaluated += candidate.plan.evaluatedTransitions;
+            // 平均が改善しても、別卓や同一明細の1皿でも遅れる案は採用しない。
+            for (const row of candidate.context.synchronized.scheduled) {
+                const limit = deadlines.get(row._inputIndex);
+                const times = finishByUnit(row);
+                if (times.length !== limit.length || times.some((time, i) => time > limit[i] + 1e-9)) return;
+            }
+            const next = planWaitMetrics(candidate.plan, nowMs);
+            const diff = next.dish - metrics.dish || next.last - metrics.last || next.first - metrics.first;
+            if (diff >= 0) return;
+            best = candidate.plan;
+            metrics = next;
+            policy = name;
+        }
+
+        const indexes = pizzas.map(row => row._inputIndex);
+        const parallel = selected => selectAdaptive(items, {
+            ...options, nowMs, _parallelPizzaIndexes: new Set(selected)
+        });
+        const full = parallel(indexes);
+        const waves = new Map(full.context.synchronized.scheduled.map(r => [r._inputIndex, r._waveLaunchSeconds]));
+        const units = pizzas.flatMap(row => {
+            const index = row._inputIndex;
+            const wave = waves.get(index);
+            const earliest = Math.max(wave, row._preparationLeadSeconds, Number(row.notBeforeSeconds) || 0,
+                resourceNotBeforeSeconds(settings, "OVEN_UPPER"), firstStarter.get(row._episode) || 0);
+            return row.ovenFeedEvents.map(event => ({ index, unit: event.unit, earliest, wave }));
+        });
+        // 少数なら全順列と部分並行案を比較。混雑時は正順・逆順と全体並行に絞る。
+        function tryOrders(prefix, rest) {
+            if (!rest.length) consider(fillPizzaGaps(base.context, prefix), "gaps");
+            for (const unit of rest) tryOrders([...prefix, unit], rest.filter(other => other !== unit));
+        }
+        if (units.length <= 3) tryOrders([], units);
+        else {
+            consider(fillPizzaGaps(base.context, units), "gaps");
+            consider(fillPizzaGaps(base.context, units.slice().reverse()), "gaps");
+        }
+        consider(full, "parallel");
+        if (indexes.length <= 3) {
+            for (let mask = 1; mask < (1 << indexes.length) - 1; mask++) {
+                consider(parallel(indexes.filter((_, i) => mask & (1 << i))), "partial");
+            }
+        }
+        return {
+            ...best, evaluatedTransitions: evaluated,
+            assumptions: {
+                ...base.plan.assumptions, ...best.assumptions, planPolicy: "hybrid-" + policy,
+                hybridBaseline: base.plan.assumptions.adaptiveSelected,
+                adaptiveSelected: metrics, adaptiveMeanFirstSeconds: Math.round(metrics.first),
+                adaptiveMeanLastSeconds: Math.round(metrics.last)
+            }
+        };
+    }
+
+    // 整理済みの明細は未投入でも確定。前のブロックの最終着手までに次の準備は進められる。
+    function preparePlanBlock(items, existing, nowMs) {
+        const pendingIds = new Set(items.map(item => String(item.itemId)));
+        const locked = existing.filter(item => pendingIds.has(String(item.itemId)));
+        const lockedIds = new Set(locked.map(item => String(item.itemId)));
+        const schedulable = items.filter(item => !lockedIds.has(String(item.itemId)));
+        let lastStart = nowMs;
+        let planBlock = 1;
+        for (const item of locked) {
+            planBlock = Math.max(planBlock, (item.planBlock ?? 1) + 1);
+            lastStart = Math.max(lastStart, Number(item.scheduledStartAtMs) || 0);
+            // 複数皿の初回投入はすべて数える。2周目は設備だけを予約し、他の作業は止めない。
+            for (const event of item.ovenFeedEvents || []) {
+                if (event.pass === 1) lastStart = Math.max(lastStart, Number(event.scheduledAtMs) || 0);
+            }
+            for (const event of item.stationEvents || []) {
+                lastStart = Math.max(lastStart, Number(event.scheduledAtMs) || 0);
+            }
+        }
+        // 各皿を同じ時刻に丸めると、準備や着手の間隔が消えるため計算の起点だけをずらす。
+        let baseAtMs = nowMs;
+        if (lastStart > nowMs && schedulable.length) {
+            const lead = Math.min(...schedulable.map(item => preparationLeadSeconds(item, resolveRecipe(item))));
+            baseAtMs = Math.max(nowMs, lastStart - lead * 1000);
+        }
+        return { locked, schedulable, planBlock, baseAtMs };
     }
 
     // 外部へ公開する計算入口。入力から作業予定と前提条件を返し、DBの注文や実際の調理状態は変更しない。
@@ -1516,10 +2042,15 @@
             };
         }
 
-        if (options.priorityStrategy === "adaptive" && options.orderingStrategy !== "arrival") {
-            return scheduleAdaptive(items, options);
+        if (options.orderingStrategy !== "arrival") {
+            if (options.priorityStrategy === "hybrid") return scheduleHybrid(items, options);
+            if (options.priorityStrategy === "adaptive") return selectAdaptive(items, options).plan;
         }
 
+        return presentPlan(buildSchedule(items, options));
+    }
+
+    function buildSchedule(items, options) {
         const settings = { ...DEFAULTS, ...options };
         settings.firstBiteTargetMinutes = Number.isFinite(Number(settings.firstBiteTargetMinutes)) ?
             Math.max(1, Number(settings.firstBiteTargetMinutes)) : DEFAULTS.firstBiteTargetMinutes;
@@ -1533,6 +2064,15 @@
             Math.max(0, Math.min(60, Number(settings.maxSynchronizationHoldSeconds))) :
             DEFAULTS.maxSynchronizationHoldSeconds;
         settings.orderingStrategy = settings.orderingStrategy === "arrival" ? "arrival" : "optimized";
+        settings.stationCapacity = {
+            PASTA: STATION_CAPACITY.PASTA, IH: STATION_CAPACITY.IH, ...settings.stationCapacity
+        };
+        for (const name of ["PASTA", "IH"]) {
+            const value = settings.stationCapacity[name];
+            if (!Number.isInteger(value) || value < 1 || value > 99) {
+                throw new RangeError(name + " の設備数は1〜99の整数で指定してください");
+            }
+        }
         settings.priorityStrategy = settings.priorityStrategy === "short-ticket" ? "short-ticket" : "legacy";
         settings.shortTicketAgeWeight = Number.isFinite(Number(settings.shortTicketAgeWeight)) ?
             Math.max(0, Math.min(2, Number(settings.shortTicketAgeWeight))) : 0;
@@ -1553,7 +2093,7 @@
         let planPolicy;
         if (settings.orderingStrategy === "arrival") {
             for (const task of tasks) {
-                task._desiredStartSeconds = task._prepLeadSeconds;
+                task._desiredStartSeconds = Math.max(task._prepLeadSeconds, Number(task.notBeforeSeconds) || 0);
                 task._earlySnack = false;
             }
             const scheduled = scheduleResources(tasks, settings);
@@ -1593,6 +2133,10 @@
             if (noRegression && improves) planPolicy = "fast-starter";
             else synchronized = aligned;
         }
+        return { items, settings, nowMs, synchronized, evaluatedTransitions, planPolicy };
+    }
+
+    function presentPlan({ items, settings, nowMs, synchronized, evaluatedTransitions, planPolicy }) {
         const scheduled = synchronized.scheduled;
 
         scheduled.sort((a, b) => {
@@ -1624,11 +2168,14 @@
             earlySnack: task._earlySnack,
             preparationLeadSeconds: task._preparationLeadSeconds,
             courseNotBeforeSeconds: Math.round((task._courseNotBeforeSeconds || 0) * 1000) / 1000,
+            parallelPizza: task._parallelPizza,
             episodeSyncAlignment: task._episodeSyncAlignment,
             scheduleStartSeconds: Math.round(task.scheduleStartSeconds * 1000) / 1000,
             scheduleFinishSeconds: Math.round(task.scheduleFinishSeconds * 1000) / 1000,
+            hamburgerPassSeconds: task._hamburgerPass,
             batchNumber: task.batchNumber,
             lane: task.lane,
+            stationEvents: task.stationEvents,
             ovenPassStartSeconds: task.ovenPassStartSeconds?.map(value => Math.round(value * 1000) / 1000),
             passStartSeconds: task.ovenPassStartSeconds?.map(value => Math.round(value * 1000) / 1000),
             ovenPassLanes: task.ovenPassLanes ? [...task.ovenPassLanes] : undefined,
@@ -1647,8 +2194,9 @@
             const orderId = String(task.orderId ?? `item-${task._inputIndex}`);
             const elapsedSeconds = Math.max(0, (nowMs - task._createdAtMs) / 1000);
             const estimate = Math.round(elapsedSeconds + task.scheduleFinishSeconds);
+            const first = Math.round(elapsedSeconds + task.scheduleStartSeconds + task._recipe.durationSeconds);
             firstDishSecondsByOrder[orderId] = Math.min(
-                firstDishSecondsByOrder[orderId] ?? Number.POSITIVE_INFINITY, estimate
+                firstDishSecondsByOrder[orderId] ?? Number.POSITIVE_INFINITY, first
             );
             lastDishSecondsByOrder[orderId] = Math.max(lastDishSecondsByOrder[orderId] ?? 0, estimate);
         }
@@ -1706,6 +2254,7 @@
                     settings.tableTargetFinishSeconds.size :
                     Object.keys(settings.tableTargetFinishSeconds || {}).length,
                 resourceNotBeforeSeconds: settings.resourceNotBeforeSeconds || 0,
+                stationCapacity: settings.stationCapacity,
                 fixedReservationCount: Array.isArray(settings.fixedReservations) ?
                     settings.fixedReservations.length : 0,
                 // 工程未計測の料理は、既存のマスタ目安または機器時間だけで同期を計算する。
@@ -1715,7 +2264,7 @@
     }
 
     return {
-        scheduleKitchenItems, resolveRecipe, episodeKey, workPriority,
+        STATION_CAPACITY, scheduleKitchenItems, preparePlanBlock, dishFinishSeconds, resolveRecipe, episodeKey, workPriority,
         cookingStage, cookingWave, officialCookMethod, assignWorkGroups
     };
 });

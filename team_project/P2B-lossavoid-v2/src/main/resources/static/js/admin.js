@@ -906,10 +906,11 @@ window.addEventListener('pagehide', saveStaffState);
                         <div class="staff-list-name">${staffEscape(staff.name)}</div>
                         <div class="staff-list-meta"><b>${staffEscape(staff.code)}</b> ・ ${roleLabel} ・ <span class="staff-badge ${staff.enabled ? 'enabled' : 'disabled'}">${staff.enabled ? '有効' : '無効'}</span></div>
                     </div>
+                    ${staff.master ? '<i class="fa-solid fa-lock" title="マスターアカウント" aria-hidden="true"></i>' : `
                     <div class="staff-list-actions">
                         <button type="button" class="staff-icon-btn" onclick="editStaff('${encoded}')" title="編集" aria-label="${staffEscape(staff.name)}を編集"><i class="fa-solid fa-pen"></i></button>
                         <button type="button" class="staff-icon-btn danger" onclick="removeStaff('${encoded}')" title="削除" aria-label="${staffEscape(staff.name)}を削除"><i class="fa-solid fa-trash"></i></button>
-                    </div>
+                    </div>`}
                 </div>`;
         }).join('');
     }
@@ -955,10 +956,10 @@ window.addEventListener('pagehide', saveStaffState);
     }
 
     function editStaff(encodedCode) {
-        if (document.body.dataset.staffMode !== 'update') { location.assign(window.orderAppPath('/admin/staff/update') + '?code=' + encodedCode); return; }
         const code = decodeURIComponent(encodedCode);
         const staff = staffList.find(item => item.code === code);
-        if (!staff) return;
+        if (!staff || staff.master) return;
+        if (document.body.dataset.staffMode !== 'update') { location.assign(window.orderAppPath('/admin/staff/update') + '?code=' + encodedCode); return; }
         editingStaffCode = code;
         document.getElementById('staff-reg-code').value = staff.code;
         document.getElementById('staff-reg-code').readOnly = true;
@@ -987,7 +988,7 @@ window.addEventListener('pagehide', saveStaffState);
     async function removeStaff(encodedCode) {
         const code = decodeURIComponent(encodedCode);
         const staff = staffList.find(item => item.code === code);
-        if (!staff || !confirm(`${staff.name}（${staff.code}）を削除しますか？`)) return;
+        if (!staff || staff.master || !confirm(`${staff.name}（${staff.code}）を削除しますか？`)) return;
         try {
             await window.oracleApi.deleteStaff(code);
             if (staffCode === code) setActiveStaffCode('');

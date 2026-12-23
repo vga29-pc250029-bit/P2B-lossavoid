@@ -7,7 +7,6 @@ import jp.co.lossvoid.form.StatusUpdateRequest;
 import jp.co.lossvoid.form.TableChangeRequest;
 import jp.co.lossvoid.repository.OrderRepository;
 import java.util.List;
-import java.util.Locale;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,22 +17,16 @@ import org.springframework.transaction.annotation.Transactional;
 public class OrderService {
     private final OrderRepository orderRepository;
     private final KitchenUpdateBroadcaster kitchenUpdateBroadcaster;
-    private final ChickenPrepService chickenPrepService;
 
-    public OrderService(OrderRepository orderRepository, KitchenUpdateBroadcaster kitchenUpdateBroadcaster,
-            ChickenPrepService chickenPrepService) {
+    public OrderService(OrderRepository orderRepository, KitchenUpdateBroadcaster kitchenUpdateBroadcaster) {
         this.orderRepository = orderRepository;
         this.kitchenUpdateBroadcaster = kitchenUpdateBroadcaster;
-        this.chickenPrepService = chickenPrepService;
     }
 
     @Transactional
     public OrderDto createOrder(OrderRequest request) {
         OrderDto order = orderRepository.create(request);
-        boolean chickenOrder = request.items().stream()
-            .anyMatch(item -> "2402".equals(item.code()) || "2404".equals(item.code()));
-        boolean prepChanged = chickenOrder && chickenPrepService.reconcile();
-        if (!prepChanged) kitchenUpdateBroadcaster.notifyKitchenAfterCommit();
+        kitchenUpdateBroadcaster.notifyKitchenAfterCommit();
         return order;
     }
 
@@ -55,11 +48,6 @@ public class OrderService {
     @Transactional
     public void updateItemStatus(Long orderItemId, StatusUpdateRequest request) {
         orderRepository.updateItemStatus(orderItemId, request);
-        String status = request.status().trim().toUpperCase(Locale.ROOT);
-        if ("KITCHEN_READY".equals(status) ||
-                (("DONE".equals(status) || "COMPLETED".equals(status)) && Boolean.TRUE.equals(request.served()))) {
-            chickenPrepService.consumeIfChicken(orderItemId);
-        }
         kitchenUpdateBroadcaster.notifyKitchenAfterCommit();
     }
 

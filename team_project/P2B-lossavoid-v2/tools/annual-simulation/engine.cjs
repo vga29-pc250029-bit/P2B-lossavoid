@@ -1,12 +1,11 @@
 "use strict";
 
-const { resolveRecipe } = require("../../src/main/resources/static/kitchen-scheduler.js");
+const { resolveRecipe, STATION_CAPACITY: CAPACITY } = require("../../src/main/resources/static/kitchen-scheduler.js");
 
 const HOURS = [3, 7, 13, 16, 10, 5, 8, 12, 15, 12, 7, 3];
 const OPEN_HOUR = 11;
 const CLOSE_SECONDS = 12 * 3600;
 const FEEDS = { OVEN_UPPER: 23, OVEN_LOWER: 43 };
-const CAPACITY = { PASTA: 2, HEAT: 1, COLD_PREP: 1, HOT_PLATING: 1, FLOOR_PREP: 1, OTHER: 1 };
 
 function random(seed) {
     let state = seed >>> 0;
@@ -70,10 +69,13 @@ function generateDay(dayIndex, menus, popularity, seed = 20261106, trafficFactor
                     station: menu.prepStation, cookTime: menu.cookTime
                 });
                 const variation = .80 + .40 * rng();
-                const duration = Math.max(20, Math.round(recipe.durationSeconds * variation * (rng() < .025 ? 1.45 : 1)));
+                // 同じシードの注文構成を維持し、テボの固定時間には作業のばらつきを加えない。
+                const multiplier = variation * (rng() < .025 ? 1.45 : 1);
+                const duration = recipe.resource === "PASTA" ? recipe.durationSeconds :
+                    Math.max(20, Math.round(recipe.durationSeconds * multiplier));
                 return {
                     id: `${hour}-${i}-${index}`, code: menu.code, name: menu.name,
-                    resource: recipe.resource, duration,
+                    resource: recipe.resource, needsSauceIH: Boolean(recipe.needsSauceIH), sauceSeconds: recipe.sauceSeconds, duration,
                     hot: !["COLD_PREP", "FLOOR_PREP", "OTHER"].includes(recipe.resource)
                 };
             });
@@ -192,6 +194,10 @@ function simulateDay(day, policy, detail = false) {
         task.startedAt = now;
         events.push({ time: now + task.duration, type: "ready", task, resource });
         if (!(resource in FEEDS)) active.set(resource, (active.get(resource) || 0) + 1);
+        if (task.needsSauceIH) {
+            active.set("IH", (active.get("IH") || 0) + 1);
+            events.push({ time: now + (task.sauceSeconds ?? task.duration), type: "sauceReady" });
+        }
     }
 
     function dispatchResource(resource) {
@@ -206,7 +212,9 @@ function simulateDay(day, policy, detail = false) {
         if (slots <= 0) return false;
         let started = false;
         while (slots > 0 && queue.length) {
-            const candidates = queue.filter(task => eligibleAt(task) <= now).sort(taskCompare);
+            const burnerFree = (active.get("IH") || 0) < CAPACITY.IH;
+            const candidates = queue.filter(task => (!task.needsSauceIH || burnerFree) &&
+                eligibleAt(task) <= now).sort(taskCompare);
             if (!candidates.length) break;
             const selected = candidates[0];
             queue.splice(queue.indexOf(selected), 1);
@@ -216,7 +224,9 @@ function simulateDay(day, policy, detail = false) {
         }
         if (oven && started) ovenFeed.set(resource, now + FEEDS[resource]);
         if (queue.length) {
-            const next = Math.min(...queue.map(eligibleAt));
+            const next = Math.min(...queue.filter(task => !task.needsSauceIH ||
+                (active.get("IH") || 0) < CAPACITY.IH).map(eligibleAt));
+            if (!Number.isFinite(next)) return started;
             if (oven && started) wake(resource, Math.max(ovenFeed.get(resource), next));
             else if (next > now) wake(resource, next);
         }
@@ -282,6 +292,8 @@ function simulateDay(day, policy, detail = false) {
             event.task.status = "ready";
             event.task.readyAt = now;
             if (!(event.resource in FEEDS)) active.set(event.resource, active.get(event.resource) - 1);
+        } else if (event.type === "sauceReady") {
+            active.set("IH", active.get("IH") - 1);
         } else if (event.type === "served") {
             for (const item of event.items) {
                 item.status = "served";

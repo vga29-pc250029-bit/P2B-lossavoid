@@ -1,13 +1,13 @@
 package jp.co.lossvoid.service;
 
 import static org.mockito.Mockito.inOrder;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 import jp.co.lossvoid.form.OrderItemRequest;
 import jp.co.lossvoid.form.OrderRequest;
+import jp.co.lossvoid.form.StatusUpdateRequest;
 import jp.co.lossvoid.repository.OrderRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,45 +20,40 @@ import org.mockito.junit.jupiter.MockitoExtension;
 class OrderServiceTest {
     @Mock OrderRepository orderRepository;
     @Mock KitchenUpdateBroadcaster broadcaster;
-    @Mock ChickenPrepService chickenPrepService;
     private OrderService service;
 
     @BeforeEach
     void setUp() {
-        service = new OrderService(orderRepository, broadcaster, chickenPrepService);
+        service = new OrderService(orderRepository, broadcaster);
     }
 
     @Test
-    void createsTheSystemPrepRequestImmediatelyAfterAChickenOrder() {
+    void createsChickenOrderWithoutBakedStockReconciliation() {
         OrderRequest request = orderWith("2402", 5);
-        when(chickenPrepService.reconcile()).thenReturn(true);
 
         service.createOrder(request);
 
-        InOrder order = inOrder(orderRepository, chickenPrepService);
+        InOrder order = inOrder(orderRepository, broadcaster);
         order.verify(orderRepository).create(request);
-        order.verify(chickenPrepService).reconcile();
-        verify(broadcaster, never()).notifyKitchenAfterCommit();
+        order.verify(broadcaster).notifyKitchenAfterCommit();
     }
 
     @Test
-    void stillNotifiesTheKitchenWhenAnExistingBatchAlreadyCoversTheDemand() {
-        OrderRequest request = orderWith("2404", 1);
-        when(chickenPrepService.reconcile()).thenReturn(false);
+    void completesChickenWithoutConsumingBakedStock() {
+        StatusUpdateRequest request = new StatusUpdateRequest("KITCHEN_READY", false);
 
-        service.createOrder(request);
+        service.updateItemStatus(55L, request);
 
-        verify(chickenPrepService).reconcile();
+        verify(orderRepository).updateItemStatus(55L, request);
         verify(broadcaster).notifyKitchenAfterCommit();
     }
 
     @Test
-    void skipsTheExtraStockCheckForAnOrderWithoutBakedChicken() {
+    void notifiesKitchenForOtherOrders() {
         OrderRequest request = orderWith("2101", 1);
 
         service.createOrder(request);
 
-        verify(chickenPrepService, never()).reconcile();
         verify(broadcaster).notifyKitchenAfterCommit();
     }
 

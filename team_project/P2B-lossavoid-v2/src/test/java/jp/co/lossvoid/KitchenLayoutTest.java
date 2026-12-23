@@ -55,14 +55,13 @@ class KitchenLayoutTest {
     }
 
     @Test
-    void showsChickenPreparationAsASystemTableOrder() throws Exception {
-        String html = resource("templates/kitchen/kds.html");
+    void doesNotLoadSystemChickenStockOrders() throws Exception {
         String js = resource("static/js/kitchen.js");
-        assertFalse(html.contains("chicken-prep-panel"));
-        assertTrue(js.contains("table: \"System\""));
-        assertTrue(js.contains("data-action=\"${systemChicken ? chickenAction"));
-        assertTrue(js.contains("window.oracleApi.updateChickenPrep(batchId"));
-        assertTrue(js.contains("System卓から消去します"));
+        String scheduler = resource("static/kitchen-scheduler.js");
+        assertFalse(js.contains("window.oracleApi.getChickenPrep()"));
+        assertFalse(js.contains("function chickenPrepOrders"));
+        assertTrue(scheduler.contains("検証用チキンにポテト・コーンを盛る"));
+        assertTrue(scheduler.contains("\"2402\": { resource: \"OVEN_UPPER\", seconds: 180"));
     }
 
     @Test
