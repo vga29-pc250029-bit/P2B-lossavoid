@@ -1,4 +1,3 @@
-
 package jp.co.lossvoid.controller.admin;
 
 import java.util.Map;

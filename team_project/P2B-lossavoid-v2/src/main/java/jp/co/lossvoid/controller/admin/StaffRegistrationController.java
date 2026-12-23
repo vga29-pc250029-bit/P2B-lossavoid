@@ -1,4 +1,3 @@
-
 package jp.co.lossvoid.controller.admin;
 
 import java.util.List;
@@ -40,12 +39,6 @@ public class StaffRegistrationController {
     @GetMapping("/admin/staff/register")
     public String register() {
         return "customer/staff-register";
-    }
-
-    // スタッフ登録の確認画面を表示する
-    @PostMapping("/admin/staff/register")
-    public String registerStaff() {
-        return "customer/staff-confirm";
     }
 
     // スタッフの一覧を取得する
