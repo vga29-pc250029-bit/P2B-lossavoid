@@ -10,11 +10,21 @@ async function springApi(path, options = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-        const response = await fetch(`${SPRING_API_BASE_URL}${path}`, {
+        const url = `${SPRING_API_BASE_URL}${path}`;
+        const csrf = {};
+        // Springが発行したトークンは、同一オリジンへの更新リクエストだけに付ける。
+        if (options.method && !/^(GET|HEAD|OPTIONS)$/i.test(options.method)
+                && new URL(url, location.href).origin === location.origin) {
+            const token = document.querySelector('meta[name="_csrf"]')?.content;
+            const header = document.querySelector('meta[name="_csrf_header"]')?.content;
+            if (token && header) csrf[header] = token;
+        }
+        const response = await fetch(url, {
             ...options,
             signal: controller.signal,
             headers: {
                 Accept: "application/json",
+                ...csrf,
                 ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
                 ...(options.headers || {})
             }

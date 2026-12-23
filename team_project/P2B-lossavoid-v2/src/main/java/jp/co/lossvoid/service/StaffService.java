@@ -79,7 +79,11 @@ public class StaffService {
 
     // 従業員コードの空白を取り、大文字にする
     private String normalizeCode(String code) {
-        return code.trim().toUpperCase(Locale.ROOT);
+        String normalized = code.trim().toUpperCase(Locale.ROOT);
+        if (StaffDto.MASTER.code().equalsIgnoreCase(normalized)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "マスターアカウントは変更できません");
+        }
+        return normalized;
     }
 
     // 役割を確認する

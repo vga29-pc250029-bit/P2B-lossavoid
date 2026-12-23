@@ -156,15 +156,7 @@
             </p>
 
             <!-- ログインフォーム -->
-            <form th:action="@{/login}" method="post">
-
-                <input type="hidden"
-                       name="loginType"
-                       value="kitchen">
-
-                <input type="hidden"
-                       th:name="${_csrf.parameterName}"
-                       th:value="${_csrf.token}">
+            <form th:action="@{/kitchen/login}" method="post">
 
                 <label for="username">ユーザーID</label>
 

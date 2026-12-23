@@ -9,4 +9,9 @@ public record StaffDto(
     String role,
     Boolean enabled
 ) {
+    public static final StaffDto MASTER = new StaffDto("lossavoid", "マスターアカウント", "SYSTEM_ADMIN", true);
+
+    public boolean isMaster() {
+        return MASTER.code().equalsIgnoreCase(code);
+    }
 }
