@@ -10,6 +10,7 @@ import jp.co.lossvoid.bean.StaffDto;
 import jp.co.lossvoid.form.*;
 import jp.co.lossvoid.repository.*;
 import jp.co.lossvoid.service.StaffService;
+import jp.co.lossvoid.repository.KitchenEquipmentRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,7 @@ class LossavoidDatabaseIntegrationTest {
     @Autowired OrderRepository orders;
     @Autowired StaffRepository staff;
     @Autowired StaffService staffService;
+    @Autowired KitchenEquipmentRepository equipment;
     private final Map<String, Integer> originalCounts = new LinkedHashMap<>();
 
     @BeforeTransaction
@@ -57,6 +59,18 @@ class LossavoidDatabaseIntegrationTest {
     private OrderDto order(String table, int quantity) {
         return orders.create(new OrderRequest(table, 3, "SELF",
             List.of(new OrderItemRequest("990001", "Doria DB Test", 300, quantity, "test note"))));
+    }
+
+    @Test
+    void savesKitchenEquipmentForTheConfiguredStoreOnly() {
+        var initial = equipment.get();
+        int otherId = jdbc.queryForObject("SELECT NVL(MAX(STORE_ID), 0) + 1 FROM STORES", Integer.class);
+        var other = new KitchenEquipmentRepository(jdbc, otherId);
+        assertEquals(4, other.get().teboCount());
+        assertEquals(5, other.get().ihCount());
+        assertEquals(other.save(3, 2), other.get());
+        assertEquals(other.save(6, 7), other.get());
+        assertEquals(initial, equipment.get());
     }
 
     @Test

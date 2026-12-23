@@ -2,6 +2,7 @@
 -- Add only the fields required by the existing web screens. No business data is imported.
 DECLARE
     object_count NUMBER;
+    password_hash_nullable VARCHAR2(1);
     -- 追加は列がない場合だけ行う。既存列の型変更や、すべての列の不足を網羅した修復ではない。
     PROCEDURE add_column_if_missing(table_name_in VARCHAR2, column_name_in VARCHAR2, definition_in VARCHAR2) IS
         column_count NUMBER;
@@ -23,14 +24,25 @@ DECLARE
         END IF;
     END;
 BEGIN
+    add_column_if_missing('STORES', 'TEBO_COUNT', 'NUMBER(2) DEFAULT 4 NOT NULL CHECK (TEBO_COUNT BETWEEN 1 AND 99)');
+    add_column_if_missing('STORES', 'IH_COUNT', 'NUMBER(2) DEFAULT 5 NOT NULL CHECK (IH_COUNT BETWEEN 1 AND 99)');
     add_column_if_missing('MENUS', 'PREP_STATION', 'VARCHAR2(20) DEFAULT ''kitchen'' NOT NULL');
     add_column_if_missing('MENUS', 'STOCK_QTY', 'NUMBER(8)');
     add_column_if_missing('MENUS', 'SOLD_OUT', 'NUMBER(1) DEFAULT 0 NOT NULL');
     add_column_if_missing('ORDERS', 'ORDER_METHOD', 'VARCHAR2(40)');
     add_column_if_missing('ORDERS', 'UPDATED_AT', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL');
     add_column_if_missing('STAFFS', 'STAFF_CODE', 'VARCHAR2(20)');
+    add_column_if_missing('STAFFS', 'PASSWORD_HASH', 'VARCHAR2(255) DEFAULT ''!NO_LOGIN!'' NOT NULL');
 
     EXECUTE IMMEDIATE 'UPDATE STAFFS SET STAFF_CODE = TO_CHAR(STAFF_ID) WHERE STAFF_CODE IS NULL';
+    EXECUTE IMMEDIATE 'UPDATE STAFFS SET PASSWORD_HASH = ''!NO_LOGIN!'' WHERE PASSWORD_HASH IS NULL';
+    SELECT NULLABLE INTO password_hash_nullable FROM USER_TAB_COLUMNS
+    WHERE TABLE_NAME = 'STAFFS' AND COLUMN_NAME = 'PASSWORD_HASH';
+    IF password_hash_nullable = 'Y' THEN
+        EXECUTE IMMEDIATE 'ALTER TABLE STAFFS MODIFY (PASSWORD_HASH VARCHAR2(255) DEFAULT ''!NO_LOGIN!'' NOT NULL)';
+    ELSE
+        EXECUTE IMMEDIATE 'ALTER TABLE STAFFS MODIFY (PASSWORD_HASH DEFAULT ''!NO_LOGIN!'')';
+    END IF;
     SELECT COUNT(*) INTO object_count FROM USER_INDEXES WHERE INDEX_NAME = 'UX_STAFFS_CODE';
     IF object_count = 0 THEN
         EXECUTE IMMEDIATE 'CREATE UNIQUE INDEX UX_STAFFS_CODE ON STAFFS (UPPER(STAFF_CODE))';

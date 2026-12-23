@@ -11,11 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.time.LocalDateTime;
 import java.util.List;
 import jp.co.lossvoid.bean.MenuDto;
+import jp.co.lossvoid.bean.KitchenEquipment;
 import jp.co.lossvoid.bean.OrderDto;
 import jp.co.lossvoid.bean.StaffDto;
 import jp.co.lossvoid.form.StaffRequest;
 import jp.co.lossvoid.form.StatusUpdateRequest;
 import jp.co.lossvoid.repository.MenuRepository;
+import jp.co.lossvoid.repository.KitchenEquipmentRepository;
 import jp.co.lossvoid.repository.OrderRepository;
 import jp.co.lossvoid.repository.StaffRepository;
 import jp.co.lossvoid.service.*;
@@ -32,6 +34,7 @@ import org.springframework.test.web.servlet.MockMvc;
 class MigrationRoutesTest {
     @Autowired MockMvc mvc;
     @MockitoBean MenuRepository menuRepository;
+    @MockitoBean KitchenEquipmentRepository kitchenEquipment;
     @MockitoBean OrderRepository orderRepository;
     @MockitoBean StaffRepository staffRepository;
     @MockitoBean OrderService orderService;
@@ -39,6 +42,28 @@ class MigrationRoutesTest {
     @MockitoBean AllergyService allergyService;
     @MockitoBean KitchenUpdateBroadcaster kitchenUpdateBroadcaster;
     @MockitoBean ChickenPrepService chickenPrepService;
+
+    @Test
+    void sharesEquipmentSettingsWithTheKitchenAndRejectsInvalidCounts() throws Exception {
+        mvc.perform(get("/lossavoid/admin.html").contextPath("/lossavoid"))
+            .andExpect(status().isOk())
+            .andExpect(content().string(containsString("厨房設備設定")))
+            .andExpect(content().string(containsString("/lossavoid/js/kitchen-equipment.js")));
+        when(kitchenEquipment.get()).thenReturn(new KitchenEquipment(1, 4, 5));
+        mvc.perform(get("/api/kitchen/equipment")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.teboCount").value(4)).andExpect(jsonPath("$.ihCount").value(5));
+        when(kitchenEquipment.save(3, 2)).thenReturn(new KitchenEquipment(1, 3, 2));
+        mvc.perform(put("/api/kitchen/equipment").contentType("application/json")
+            .content("{\"teboCount\":3,\"ihCount\":2}")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.storeId").value(1)).andExpect(jsonPath("$.ihCount").value(2));
+        verify(kitchenEquipment).save(3, 2);
+        for (String invalid : List.of("0", "-1", "100", "2.5", "null")) {
+            mvc.perform(put("/api/kitchen/equipment").contentType("application/json")
+                .content("{\"teboCount\":" + invalid + ",\"ihCount\":5}")).andExpect(status().isBadRequest());
+            mvc.perform(put("/api/kitchen/equipment").contentType("application/json")
+                .content("{\"teboCount\":4,\"ihCount\":" + invalid + "}")).andExpect(status().isBadRequest());
+        }
+    }
 
     @Test
     void rendersTheSeparatedCustomerPages() throws Exception {

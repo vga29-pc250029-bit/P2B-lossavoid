@@ -15,6 +15,44 @@
 <span><i aria-hidden="true" class="fa-solid fa-id-card"></i>担当者登録</span>
 </button>
 </div>
+<button type="button" id="equipment-open" aria-haspopup="dialog">
+    <i class="fa-solid fa-gear" aria-hidden="true"></i>
+    <span>厨房設備設定<small id="equipment-summary"></small></span>
+    <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+</button>
+<dialog id="equipment-dialog" aria-labelledby="equipment-title">
+    <form id="equipment-form">
+        <header>
+            <h2 id="equipment-title">厨房設備設定</h2>
+            <span id="equipment-store"></span>
+        </header>
+        <fieldset disabled="disabled">
+            <div class="equipment-line">
+                <label for="tebo-count">テボ</label>
+                <div class="equipment-stepper">
+                    <button type="button" data-step="-1" aria-label="テボを減らす"><i class="fa-solid fa-minus"></i></button>
+                    <input id="tebo-count" type="number" inputmode="numeric" min="1" max="99" step="1" required="required"/>
+                    <span>個</span>
+                    <button type="button" data-step="1" aria-label="テボを増やす"><i class="fa-solid fa-plus"></i></button>
+                </div>
+            </div>
+            <div class="equipment-line">
+                <label for="ih-count">IHコンロ</label>
+                <div class="equipment-stepper">
+                    <button type="button" data-step="-1" aria-label="IHコンロを減らす"><i class="fa-solid fa-minus"></i></button>
+                    <input id="ih-count" type="number" inputmode="numeric" min="1" max="99" step="1" required="required"/>
+                    <span>口</span>
+                    <button type="button" data-step="1" aria-label="IHコンロを増やす"><i class="fa-solid fa-plus"></i></button>
+                </div>
+            </div>
+        </fieldset>
+        <p id="equipment-status" role="status"></p>
+        <footer>
+            <button type="button" id="equipment-close">キャンセル</button>
+            <button type="submit" id="equipment-save" disabled="disabled">保存</button>
+        </footer>
+    </form>
+</dialog>
 </div>
 <div aria-hidden="true" class="home-footer"></div>
 </div><div class="grid grid-cols-2 border-t border-gray-300 bg-white footer-nav hidden" id="footer-nav">
@@ -44,4 +82,7 @@
 <div style="font-size:14px;color:#666;font-weight:700;">読み込み中...</div>
 </div>
 <!-- API共通処理を先に読み込み、その後に画面ごとの操作を初期化する。 -->
-<script src="/oracle-spring-api-client.js" th:src="@{/oracle-spring-api-client.js}"></script><script src="/js/admin.js" th:src="@{/js/admin.js}"></script></body></html>
+<script src="/oracle-spring-api-client.js?v=equipment-1" th:src="@{/oracle-spring-api-client.js(v='equipment-1')}"></script>
+<script src="/js/admin.js" th:src="@{/js/admin.js}"></script>
+<script src="/js/kitchen-equipment.js" th:src="@{/js/kitchen-equipment.js}"></script>
+</body></html>

@@ -134,6 +134,12 @@ public class OrderRepository {
             return;
         }
 
+        boolean legacyPickup = ("COMPLETED".equals(requestedStatus) || "DONE".equals(requestedStatus))
+                && Boolean.TRUE.equals(request.served());
+        if (("FLOOR_PICKED".equals(requestedStatus) || legacyPickup) && pickUpPastaPair(orderItemId)) {
+            return;
+        }
+
         // キッチン完成後だけ持出しを許可し、提供フラグと最初の持出し時刻を同じトランザクションで記録する。
         if ("FLOOR_PICKED".equals(requestedStatus)) {
             int updated = jdbcTemplate.update("""
@@ -155,8 +161,7 @@ public class OrderRepository {
         }
 
         // Backward compatibility for the former one-click KDS client.
-        if (("COMPLETED".equals(requestedStatus) || "DONE".equals(requestedStatus))
-                && Boolean.TRUE.equals(request.served())) {
+        if (legacyPickup) {
             jdbcTemplate.update("""
                 UPDATE COOKING_TASKS
                 SET STATUS = 'FLOOR_PICKED',
@@ -172,7 +177,7 @@ public class OrderRepository {
             return;
         }
 
-        if (!List.of("WAITING", "COOKING").contains(requestedStatus)) {
+        if (Boolean.TRUE.equals(request.served()) || !List.of("WAITING", "COOKING").contains(requestedStatus)) {
             throw new IllegalArgumentException("Unsupported cooking status: " + requestedStatus);
         }
 
@@ -197,6 +202,45 @@ public class OrderRepository {
                 SERVED_AT = CASE WHEN ? = 0 AND ? = 'WAITING' THEN NULL ELSE SERVED_AT END
             WHERE ORDER_DETAIL_ID = ?
             """, served, served, requestedStatus, orderItemId);
+    }
+
+    record PastaDetail(long id, int qty, boolean served, String status) {}
+
+    // 卓番ではなく伝票で判定。提供済みも数え、3皿以上の伝票で残り2皿を後から組にしない。
+    private boolean pickUpPastaPair(Long itemId) {
+        List<PastaDetail> pasta = jdbcTemplate.query("""
+            SELECT d.ORDER_DETAIL_ID, d.QUANTITY, d.SERVED, t.STATUS
+            FROM ORDER_DETAILS d
+            JOIN MENUS m ON m.MENU_ID = d.MENU_ID
+            LEFT JOIN COOKING_TASKS t ON t.ORDER_DETAIL_ID = d.ORDER_DETAIL_ID
+            WHERE d.ORDER_ID = (SELECT ORDER_ID FROM ORDER_DETAILS WHERE ORDER_DETAIL_ID = ?)
+              AND LOWER(m.CATEGORY) = 'pasta'
+              AND d.QUANTITY > 0 AND COALESCE(t.STATUS, 'WAITING') <> 'CANCELED'
+            ORDER BY d.ORDER_DETAIL_ID
+            FOR UPDATE OF d.SERVED
+            """, (rs, index) -> new PastaDetail(rs.getLong("ORDER_DETAIL_ID"), rs.getInt("QUANTITY"),
+                rs.getInt("SERVED") == 1, rs.getString("STATUS")), itemId);
+        if (pasta.size() != 2 || pasta.stream().noneMatch(row -> row.id() == itemId)
+                || pasta.stream().anyMatch(row -> row.qty() != 1 || row.served())) {
+            return false;
+        }
+        if (pasta.stream().anyMatch(row -> !"KITCHEN_READY".equals(row.status()))) {
+            throw new IllegalStateException("パスタ2皿の調理完了後に持ち出してください");
+        }
+
+        // 取消や別端末の更新と競合したら、@Transactional で両方をロールバックする。
+        long first = pasta.get(0).id(), second = pasta.get(1).id();
+        int tasks = jdbcTemplate.update("""
+            UPDATE COOKING_TASKS SET STATUS = 'FLOOR_PICKED'
+            WHERE ORDER_DETAIL_ID IN (?, ?) AND STATUS = 'KITCHEN_READY'
+            """, first, second);
+        if (tasks != 2 || jdbcTemplate.update("""
+            UPDATE ORDER_DETAILS SET SERVED = 1, SERVED_AT = CURRENT_TIMESTAMP
+            WHERE ORDER_DETAIL_ID IN (?, ?) AND SERVED = 0 AND QUANTITY = 1
+            """, first, second) != 2) {
+            throw new IllegalStateException("パスタの状態が変わりました。再確認してください");
+        }
+        return true;
     }
 
     public void cancelOrder(Long orderId) {

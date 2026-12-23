@@ -92,6 +92,15 @@ window.oracleApi = {
     getKitchenOrders() {
         return springApi("/kitchen/orders");
     },
+    getKitchenEquipment() {
+        return springApi("/kitchen/equipment", { cache: "no-store" });
+    },
+    updateKitchenEquipment(teboCount, ihCount) {
+        return springApi("/kitchen/equipment", {
+            method: "PUT",
+            body: JSON.stringify({ teboCount, ihCount })
+        });
+    },
     getChickenPrep() {
         return springApi("/kitchen/chicken-prep");
     },
