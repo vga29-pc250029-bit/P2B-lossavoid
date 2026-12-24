@@ -27,7 +27,7 @@ class KitchenLayoutTest {
             }
             assertTrue(html.contains("title=\"速報機能は未実装です\""), page);
             assertTrue(html.contains("title=\"シフト確認機能は未実装です\""), page);
-            assertTrue(html.contains(">全消去</button>"), page);
+            assertTrue(java.util.regex.Pattern.compile(">\\s*全消去\\s*</button>").matcher(html).find(), page);
         }
     }
 

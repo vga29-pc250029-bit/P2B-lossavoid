@@ -31,19 +31,10 @@ public class SecurityConfig {
 
     // 管理者とKitchenのアカウントを設定する
     @Bean
-    public UserDetailsService userDetailsService(PasswordEncoder encoder) {
     public UserDetailsService userDetailsService(PasswordEncoder encoder, StaffRepository staffRepository) {
 
         InMemoryUserDetailsManager manager =
                 new InMemoryUserDetailsManager();
-
-        // システム管理者
-        manager.createUser(
-            User.withUsername("lossavoid")
-                .password(encoder.encode("Team"))
-                .roles("SYSTEM_ADMIN")
-                .build()
-        );
 
         // Kitchen担当者
         manager.createUser(
@@ -53,7 +44,6 @@ public class SecurityConfig {
                 .build()
         );
 
-        return manager;
         return username -> {
             if (!StaffDto.MASTER.code().equalsIgnoreCase(username)) {
                 return manager.loadUserByUsername(username);
@@ -67,10 +57,8 @@ public class SecurityConfig {
         };
     }
 
-    // ログインとログアウトの設定
     // 認証とCSRFを画面別に保存し、同じブラウザーでも互いのログイン状態を変更しない。
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http)
     @Order(1)
     public SecurityFilterChain adminChain(HttpSecurity http, UserDetailsService users, PasswordEncoder encoder)
             throws Exception {
@@ -78,17 +66,12 @@ public class SecurityConfig {
         // 設備APIは共用。管理者のログインがなければ、次のKDS側で認証する。
         var equipment = PathPatternRequestMatcher.withDefaults().matcher("/api/kitchen/equipment");
         http.securityMatchers(paths -> paths
-            .requestMatchers("/admin/**", "/admin.html", "/Order.html", "/api/staff/**")
+            .requestMatchers("/admin/**", "/admin.html", "/Order.html", "/api/staff/**", "/api/admin/**",
+                "/api/orders/merge", "/api/orders/*/cancel", "/api/orders/*/items/*/cancel-one",
+                "/api/orders/*/table")
             .requestMatchers(new AndRequestMatcher(equipment, session::containsContext)));
         return roleChain(http, users, encoder, session, "/admin", "SYSTEM_ADMIN");
     }
-
-        http
-            .authorizeHttpRequests(auth -> auth
-
-
-
-
 
     @Bean
     @Order(2)
@@ -98,92 +81,28 @@ public class SecurityConfig {
         return roleChain(http, users, encoder, sessionFor("KITCHEN"), "/kitchen", "KITCHEN");
     }
 
-                // ログイン画面と共通ファイル
-                .requestMatchers(
-                    "/admin/login",
-                    "/kitchen/login",
-                    "/css/**",
-                    "/js/**",
-                    "/images/**"
-                ).permitAll()
-
-                // 管理者専用
-                .requestMatchers("/admin/**")
-                .hasRole("SYSTEM_ADMIN")
-
-                // Kitchen専用
-                .requestMatchers(
-                    "/kitchen/**",
-                    "/api/kitchen/**"
-                ).hasRole("KITCHEN")
-
-                .anyRequest().permitAll()
-            )
-
-            // ログイン設定
-            .formLogin(form -> form
-                .loginPage("/admin/login")
-                .loginProcessingUrl("/login")
-
-                // ログイン成功後の移動先
-                .successHandler((request, response, authentication) -> {
-
-                    boolean isKitchen =
-                        authentication.getAuthorities().stream()
-                            .anyMatch(a ->
-                                a.getAuthority().equals("ROLE_KITCHEN"));
-
-                    if (isKitchen) {
-                        response.sendRedirect(
-                            request.getContextPath() + "/kitchen"
-                        );
-                    } else {
-                        response.sendRedirect(
-                            request.getContextPath() + "/admin"
-                        );
     private HttpSessionSecurityContextRepository sessionFor(String role) {
         var session = new HttpSessionSecurityContextRepository();
         session.setSpringSecurityContextKey("LOSSAVOID_CONTEXT_" + role);
         return session;
     }
-                })
 
-                // ログイン失敗後の移動先
-                .failureHandler((request, response, exception) -> {
     private SecurityFilterChain roleChain(HttpSecurity http, UserDetailsService users, PasswordEncoder encoder,
             HttpSessionSecurityContextRepository session, String home, String role) throws Exception {
         String login = home + "/login";
         var csrfTokens = new HttpSessionCsrfTokenRepository();
         csrfTokens.setSessionAttributeName("LOSSAVOID_CSRF_" + role);
 
-                    String loginType =
-                        request.getParameter("loginType");
-
-                    if ("kitchen".equals(loginType)) {
-                        response.sendRedirect(
-                            request.getContextPath()
-                            + "/kitchen/login?error"
-                        );
-                    } else {
-                        response.sendRedirect(
-                            request.getContextPath()
-                            + "/admin/login?error"
-                        );
         // 別の画面用のIDは認証の時点で拒否し、権限違いの状態をセッションに残さない。
         var provider = new DaoAuthenticationProvider(username -> {
             var user = users.loadUserByUsername(username);
             if (user.getAuthorities().stream().noneMatch(a -> ("ROLE_" + role).equals(a.getAuthority()))) {
                 throw new UsernameNotFoundException("この画面のアカウントではありません");
             }
-                })
             return user;
         });
         provider.setPasswordEncoder(encoder);
 
-                .permitAll()
-            )
-
-            // ログアウト設定
         return http
             .authenticationManager(new ProviderManager(provider))
             .securityContext(context -> context.securityContextRepository(session))
@@ -198,44 +117,13 @@ public class SecurityConfig {
                 .defaultSuccessUrl(home, true)
                 .failureUrl(login + "?error"))
             .logout(logout -> logout
-                .logoutUrl("/logout")
-
-                // ログアウト成功後の移動先
-                .logoutSuccessHandler((request, response, authentication) -> {
-
-                    String logoutType =
-                        request.getParameter("logoutType");
-
-                    if ("kitchen".equals(logoutType)) {
-                        response.sendRedirect(
-                            request.getContextPath()
-                            + "/kitchen/login?logout"
-                        );
-                    } else {
-                        response.sendRedirect(
-                            request.getContextPath()
-                            + "/admin/login?logout"
-                        );
                 .logoutUrl(home + "/logout")
                 .logoutSuccessUrl(login + "?logout")
                 .invalidateHttpSession(false)
                 .clearAuthentication(true))
             .build();
     }
-                })
 
-                .invalidateHttpSession(true)
-                .clearAuthentication(true)
-                .deleteCookies("JSESSIONID")
-                .permitAll()
-            );
-
-        // ブラウザのキャッシュを制御する
-        http.headers(headers ->
-            headers.cacheControl(cache -> {})
-        );
-
-        return http.build();
     // お客様の注文・共通リソースは独立した設定にし、共通ログアウトで全画面を解除しない。
     @Bean
     @Order(3)
@@ -245,5 +133,4 @@ public class SecurityConfig {
             .logout(logout -> logout.disable())
             .build();
     }
-}
 }

@@ -74,6 +74,12 @@ window.oracleApi = {
             body: JSON.stringify(order)
         });
     },
+    createStaffOrder(order) {
+        return springApi("/admin/orders", {
+            method: "POST",
+            body: JSON.stringify(order)
+        });
+    },
     getOrdersByTable(tableNo) {
         return springApi(`/orders?tableNo=${encodeURIComponent(tableNo)}`);
     },

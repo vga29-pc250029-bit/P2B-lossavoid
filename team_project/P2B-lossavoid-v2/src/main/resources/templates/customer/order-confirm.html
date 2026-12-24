@@ -14,6 +14,8 @@
 	<title>注文内容確認</title>
 	<link href="/css/admin.css" rel="stylesheet" th:href="@{/css/admin.css}" />
 	<link href="/css/v2-pages.css" rel="stylesheet" th:href="@{/css/v2-pages.css}" />
+<meta name="_csrf" th:content="${_csrf.token}"/>
+<meta name="_csrf_header" th:content="${_csrf.headerName}"/>
 </head>
 
 <body class="flex flex-col" data-page="view-cart">

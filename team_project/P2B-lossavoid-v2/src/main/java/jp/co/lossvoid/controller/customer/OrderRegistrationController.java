@@ -24,7 +24,8 @@ public class OrderRegistrationController {
     @GetMapping("/customer/order/confirm")
     public String confirm() { return "staff/order-confirm"; }
 
-    @PostMapping("/api/orders")
+    // 管理者画面からの登録は管理者用の認証とCSRFトークンで検証する。
+    @PostMapping({"/api/orders", "/api/admin/orders"})
     @ResponseBody
     public OrderDto createOrder(@Valid @RequestBody OrderRequest request) {
         return orderService.createOrder(request);

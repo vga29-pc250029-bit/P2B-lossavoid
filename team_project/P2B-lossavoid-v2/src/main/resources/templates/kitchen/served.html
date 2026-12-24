@@ -9,6 +9,8 @@
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>提供済み料理一覧</title>
     <link href="/css/kitchen.css?v=blocks-1" rel="stylesheet" th:href="@{/css/kitchen.css(v='blocks-1')}"/>
+<meta name="_csrf" th:content="${_csrf.token}"/>
+<meta name="_csrf_header" th:content="${_csrf.headerName}"/>
 </head>
 <body class="kds-page" data-page="kitchen">
 <header class="header-bg kds-header">

@@ -493,7 +493,7 @@ window.addEventListener('pagehide', saveStaffState);
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 送信中...';
         try {
-            await window.oracleApi.createOrder({
+            await window.oracleApi.createStaffOrder({
                 table: normalizedTable,
                 guestCount: normalizedGuestCount || null,
                 orderMethod: staffCode || 'STAFF',

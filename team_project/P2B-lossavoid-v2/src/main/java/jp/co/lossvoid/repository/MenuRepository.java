@@ -2,6 +2,7 @@ package jp.co.lossvoid.repository;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -22,36 +23,31 @@ public class MenuRepository {
     }
 
     public List<MenuDto> findAll() {
-        return jdbcTemplate.query("""
-            SELECT TO_CHAR(MENU_ID) AS MENU_CODE,
-       MENU_NAME,
-       PRICE,
-       CATEGORY,
-       PREP_STATION,
-       STANDARD_COOK_TIME AS COOK_TIME_MIN,
-       LEAD_TIME,
-       DESCRIPTION,
-       STOCK_QTY,
-       SOLD_OUT,
-       ALLERGY_INFO AS ALLERGENS
-FROM MENUS
-ORDER BY MENU_ID
-            """,(rs, rowNum) -> new MenuDto(
-            	    rs.getString("MENU_CODE"),
-            	    rs.getString("MENU_NAME"),
-            	    rs.getInt("PRICE"),
-            	    rs.getString("CATEGORY"),
-            	    rs.getString("PREP_STATION"),
-            	    rs.getObject("COOK_TIME_MIN", Integer.class),
-            	    rs.getObject("LEAD_TIME", Integer.class),
-            	    rs.getString("DESCRIPTION"),
-            	    imageUrl(rs.getString("MENU_NAME")),
-            	    rs.getObject("STOCK_QTY", Integer.class),
-            	    rs.getInt("SOLD_OUT") == 1,
-            	    splitAllergens(rs.getString("ALLERGENS")) 
-            	    ));
-            	    
-    	
+        // 旧環境にない任意列を直接SELECTすると、一覧全体が取得できなくなる。
+        return jdbcTemplate.query("SELECT m.* FROM MENUS m ORDER BY m.MENU_ID", rs -> {
+            var meta = rs.getMetaData();
+            int leadTime = 0;
+            int description = 0;
+            for (int i = 1; i <= meta.getColumnCount(); i++) {
+                String name = meta.getColumnLabel(i);
+                if ("LEAD_TIME".equalsIgnoreCase(name)) leadTime = i;
+                if ("DESCRIPTION".equalsIgnoreCase(name)) description = i;
+            }
+            List<MenuDto> menus = new ArrayList<>();
+            while (rs.next()) {
+                String name = rs.getString("MENU_NAME");
+                menus.add(new MenuDto(
+                    rs.getString("MENU_ID"), name, rs.getInt("PRICE"),
+                    rs.getString("CATEGORY"), rs.getString("PREP_STATION"),
+                    rs.getObject("STANDARD_COOK_TIME", Integer.class),
+                    leadTime == 0 ? null : rs.getObject(leadTime, Integer.class),
+                    description == 0 ? null : rs.getString(description),
+                    imageUrl(name), rs.getObject("STOCK_QTY", Integer.class),
+                    rs.getInt("SOLD_OUT") == 1, splitAllergens(rs.getString("ALLERGY_INFO"))
+                ));
+            }
+            return menus;
+        });
     }
 
     // 日本語の商品名を画像ファイル名として使うため、URLのパス部分としてエンコードする。
