@@ -51,6 +51,11 @@ public class SecurityConfig {
             throws Exception {
 
         http
+            // お客様の注文APIはCSRFチェックの対象外にする
+            .csrf(csrf -> csrf
+                .ignoringRequestMatchers("/api/orders")
+            )
+
             .authorizeHttpRequests(auth -> auth
 
                 // ログイン画面と共通ファイル

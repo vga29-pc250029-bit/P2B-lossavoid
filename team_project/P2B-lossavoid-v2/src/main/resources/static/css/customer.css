@@ -414,4 +414,45 @@
         /* ---- Loading ---- */
         .spinner { width: 42px; height: 42px; border: 4px solid #e0ebe0; border-top-color: #2d8c3c; border-radius: 50%; animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
+        /* ---- 商品詳細情報 ---- */
+
+.info-detail-box {
+    margin: 16px 0;
+    padding: 14px;
+    background: #fff8f0;
+    border: 1px solid #ffe0bd;
+    border-radius: 12px;
+}
+
+.info-detail-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 0;
+    border-bottom: 1px solid #f0dfcf;
+    font-size: 14px;
+}
+
+.info-detail-row:last-child {
+    border-bottom: none;
+}
+
+.info-detail-row > span:first-child {
+    color: #8a6b50;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.info-detail-row strong {
+    color: #e66b00;
+    font-size: 18px;
+    font-weight: 800;
+}
+
+#info-item-description {
+    color: #333;
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+}
 

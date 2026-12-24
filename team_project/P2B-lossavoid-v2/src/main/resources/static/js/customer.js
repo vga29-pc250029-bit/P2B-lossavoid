@@ -226,6 +226,8 @@ window.addEventListener('pagehide', saveCustomerState);
                 icon: categoryMeta[category]?.icon || '🍴',
                 prepStation: data.prepStation || '',
                 cookTime: Number(data.cookTime) || 0,
+                leadTime: Number(data.leadTime) || 0,
+				description: data.description || '',
                 imageUrl: data.imageUrl || window.orderAppPath(`/images/${encodeURIComponent(data.name || data.shortName || '(名称未設定)')}.png`),
                 soldOut: !!data.soldOut,
                 stockQty: stockQty,
@@ -317,46 +319,95 @@ window.addEventListener('pagehide', saveCustomerState);
 
     // ---- 商品・アレルギー情報 ----
     // 表示対象のコードを保持し、前の商品への非同期応答が後から届いても現在の表示を上書きしない。
-    async function openInfoModal(code) {
-        const item = menuData[code];
-        if (!item) return;
-        infoModalCode = code;
-        document.getElementById('info-item-name').textContent = item.name;
-        document.getElementById('info-item-allergens').textContent = '公式情報を取得中...';
-        document.getElementById('info-match-note').textContent = '';
+    // ---- 商品・アレルギー情報 ----
+// 商品の価格・説明・提供目安時間とアレルギー情報を表示する。
+async function openInfoModal(code) {
+    const item = menuData[code];
+    if (!item) return;
 
-        const photo = document.getElementById('info-item-photo');
-        photo.replaceChildren();
-        const image = document.createElement('img');
-        image.src = item.imageUrl;
-        image.alt = item.name;
-        image.onerror = () => { photo.textContent = item.icon || '🍴'; };
-        photo.appendChild(image);
-        document.getElementById('info-overlay').classList.add('show');
+    infoModalCode = code;
 
-        try {
-            await loadOfficialAllergyData();
-            if (infoModalCode !== code) return;
-            const match = findOfficialAllergyMenu(item.name);
-            if (!match) {
-                document.getElementById('info-item-allergens').textContent = '公式サイトで一致する商品を確認できませんでした';
-                document.getElementById('info-match-note').textContent = '誤表示を避けるため、アレルゲンの自動推測は行っていません。';
-                return;
-            }
-            const allergens = getOfficialAllergenNames(match.item);
-            document.getElementById('info-item-allergens').textContent = allergens.length ? allergens.join('・') : '主要アレルゲン該当なし';
-            document.getElementById('info-match-note').textContent = match.exact
+    // 商品名
+    document.getElementById('info-item-name').textContent = item.name;
+
+    // 価格：350円の形式で表示
+    document.getElementById('info-item-price').textContent =
+        `${Number(item.price || 0).toLocaleString('ja-JP')}円`;
+
+    // 説明
+    document.getElementById('info-item-description').textContent =
+        item.description || '説明は登録されていません';
+
+    // 提供目安時間
+    document.getElementById('info-item-lead-time').textContent =
+        Number(item.leadTime) > 0 ? `約${item.leadTime}分` : '未設定';
+
+    // アレルギー情報
+    document.getElementById('info-item-allergens').textContent =
+        '公式情報を取得中...';
+
+    document.getElementById('info-match-note').textContent = '';
+
+    // 商品画像
+    const photo = document.getElementById('info-item-photo');
+    photo.replaceChildren();
+
+    const image = document.createElement('img');
+    image.src = item.imageUrl;
+    image.alt = item.name;
+
+    image.onerror = () => {
+        photo.textContent = item.icon || '🍴';
+    };
+
+    photo.appendChild(image);
+
+    document.getElementById('info-overlay').classList.add('show');
+
+    try {
+        await loadOfficialAllergyData();
+
+        if (infoModalCode !== code) return;
+
+        const match = findOfficialAllergyMenu(item.name);
+
+        if (!match) {
+            document.getElementById('info-item-allergens').textContent =
+                '公式サイトで一致する商品を確認できませんでした';
+
+            document.getElementById('info-match-note').textContent =
+                '誤表示を避けるため、アレルゲンの自動推測は行っていません。';
+
+            return;
+        }
+
+        const allergens = getOfficialAllergenNames(match.item);
+
+        document.getElementById('info-item-allergens').textContent =
+            allergens.length ? allergens.join('・') : '主要アレルゲン該当なし';
+
+        document.getElementById('info-match-note').textContent =
+            match.exact
                 ? 'サイゼリヤ公式サイトの商品情報'
                 : `公式サイト上の商品名：${match.item.name}`;
-        } catch (error) {
-            if (infoModalCode !== code) return;
-            const fallback = Array.isArray(item.allergens) ? item.allergens.filter(Boolean) : [];
-            document.getElementById('info-item-allergens').textContent = fallback.length
+
+    } catch (error) {
+        if (infoModalCode !== code) return;
+
+        const fallback = Array.isArray(item.allergens)
+            ? item.allergens.filter(Boolean)
+            : [];
+
+        document.getElementById('info-item-allergens').textContent =
+            fallback.length
                 ? fallback.join('・')
                 : '公式情報を取得できませんでした';
-            document.getElementById('info-match-note').textContent = fallback.length
+
+        document.getElementById('info-match-note').textContent =
+            fallback.length
                 ? 'Oracleの商品マスタに登録された予備情報を表示しています。'
                 : '通信状況を確認するか、店舗スタッフへお問い合わせください。';
+   
         }
     }
 
@@ -495,58 +546,160 @@ window.addEventListener('pagehide', saveCustomerState);
     }
 
     // ---- 注文履歴 ----
-    function historyLineTotal(item) {
-        const price = Number(item.price);
-        const qty = Number(item.qty);
-        return Number.isFinite(price) && Number.isFinite(qty) ? Math.max(0, price) * Math.max(0, qty) : 0;
+
+function historyLineTotal(item) {
+    const price = Number(item.price);
+    const qty = Number(item.qty);
+
+    return Number.isFinite(price) && Number.isFinite(qty)
+        ? Math.max(0, price) * Math.max(0, qty)
+        : 0;
+}
+
+// 料理ごとの提供状況を判定する。
+function getServingStatus(item) {
+    if (item.served === true || item.cookStatus === 'FLOOR_PICKED') {
+        return '提供済み';
     }
 
-    async function renderHistory() {
-        if (!document.getElementById('orderContainer')) return;
-        const container = document.getElementById('orderContainer');
-        const emptyMsg = document.getElementById('history-empty');
-        const summary = document.getElementById('history-summary');
-        container.innerHTML = '<div class="empty-result" role="status">注文履歴を読み込み中...</div>';
-        emptyMsg.classList.add('hidden');
-        summary.classList.add('hidden');
-        const requestedTable = tableNumber;
+    if (item.cookStatus === 'KITCHEN_READY') {
+        return '調理完了・提供待ち';
+    }
 
-        try {
-            const orders = await window.oracleApi.getOrdersByTable(requestedTable);
-            if (requestedTable !== tableNumber) return;
-            if (!Array.isArray(orders)) throw new Error('Invalid order history response');
-            container.innerHTML = '';
-            if (orders.length === 0) {
-                emptyMsg.classList.remove('hidden');
-                return;
-            }
-            orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-            const ticketTotals = orders.map(order => (order.items || []).reduce(
-                (sum, item) => sum + historyLineTotal(item), 0));
-            const cumulativeTotal = ticketTotals.reduce((sum, total) => sum + total, 0);
-            const ticketsHtml = orders.map((order, index) => {
-                const createdAt = new Date(order.createdAt);
-                const time = Number.isNaN(createdAt.getTime()) ? '--:--' : createdAt.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
-                const count = parseGuestCount(order.guestCount);
-                const rows = (order.items || []).map(item => {
-                    return `<div class="history-item-row"><span>${escapeHtml(item.name)} × ${Number(item.qty)}</span><span>${historyLineTotal(item).toLocaleString('ja-JP')}円</span></div>`;
-                }).join('');
-                return `<div class="history-card">
-                    <div class="h-time"><i class="fa-regular fa-clock"></i> ${time}${count === null ? '' : ` ・ ${count}名`}</div>
-                    ${rows}
-                    <div class="history-ticket-total"><span>この伝票の合計</span><strong>${ticketTotals[index].toLocaleString('ja-JP')}円</strong></div>
-                </div>`;
-            }).join('');
-            container.innerHTML = ticketsHtml;
-            document.getElementById('history-ticket-count').textContent = `${orders.length}件の合計`;
-            document.getElementById('history-total-amount').textContent = `${cumulativeTotal.toLocaleString('ja-JP')}円`;
-            summary.classList.remove('hidden');
-        } catch (e) {
-            if (requestedTable !== tableNumber) return;
-            console.error(e);
-            container.innerHTML = '<div class="empty-result" role="alert">履歴の取得に失敗しました<button type="button" class="menu-retry" onclick="renderHistory()"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> 再読み込み</button></div>';
+    if (item.cookStatus === 'COOKING') {
+        return '調理中';
+    }
+
+    return '注文受付';
+}
+let showServingStatus = false;
+async function renderHistory(showStatus = showServingStatus) {
+
+    if (!document.getElementById('orderContainer')) return;
+
+    const container = document.getElementById('orderContainer');
+    const emptyMsg = document.getElementById('history-empty');
+    const summary = document.getElementById('history-summary');
+
+    container.innerHTML = '<div class="empty-result" role="status">注文履歴を読み込み中...</div>';
+
+    emptyMsg.classList.add('hidden');
+    summary.classList.add('hidden');
+
+    const requestedTable = tableNumber;
+
+    try {
+
+        const orders = await window.oracleApi.getOrdersByTable(requestedTable);
+
+        if (requestedTable !== tableNumber) return;
+
+        if (!Array.isArray(orders)) {
+            throw new Error('Invalid order history response');
         }
+
+        container.innerHTML = '';
+
+        if (orders.length === 0) {
+            emptyMsg.classList.remove('hidden');
+            return;
+        }
+
+        orders.sort((a, b) =>
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+
+        const ticketTotals = orders.map(order =>
+            (order.items || []).reduce(
+                (sum, item) => sum + historyLineTotal(item), 0
+            )
+        );
+
+        const cumulativeTotal = ticketTotals.reduce(
+            (sum, total) => sum + total, 0
+        );
+
+        const ticketsHtml = orders.map((order, index) => {
+
+            const createdAt = new Date(order.createdAt);
+
+            const time = Number.isNaN(createdAt.getTime())
+                ? '--:--'
+                : createdAt.toLocaleTimeString('ja-JP', {
+                    hour: '2-digit',
+                    minute: '2-digit'
+                });
+
+            const count = parseGuestCount(order.guestCount);
+
+            // 料理ごとの提供状況を表示する。
+            const rows = (order.items || []).map(item => {
+
+    const status = showStatus
+        ? `<small>（${getServingStatus(item)}）</small>`
+        : '';
+
+    return `
+        <div class="history-item-row">
+            <span>
+                ${escapeHtml(item.name)} × ${Number(item.qty)}
+                ${status}
+            </span>
+            <span>
+                ${historyLineTotal(item).toLocaleString('ja-JP')}円
+            </span>
+        </div>
+    `;
+}).join('');
+
+            return `
+                <div class="history-card">
+
+                    <div class="h-time">
+                        <i class="fa-regular fa-clock"></i>
+                        ${time}${count === null ? '' : ` ・ ${count}名`}
+                    </div>
+
+                    ${rows}
+
+                    <div class="history-ticket-total">
+                        <span>この伝票の合計</span>
+                        <strong>${ticketTotals[index].toLocaleString('ja-JP')}円</strong>
+                    </div>
+
+                </div>
+            `;
+
+        }).join('');
+
+        container.innerHTML = ticketsHtml;
+
+        document.getElementById('history-ticket-count').textContent =
+            `${orders.length}件の合計`;
+
+        document.getElementById('history-total-amount').textContent =
+            `${cumulativeTotal.toLocaleString('ja-JP')}円`;
+
+        summary.classList.remove('hidden');
+
+    } catch (e) {
+
+        if (requestedTable !== tableNumber) return;
+
+        console.error(e);
+
+        container.innerHTML = `
+            <div class="empty-result" role="alert">
+                履歴の取得に失敗しました
+                <button type="button" class="menu-retry" onclick="renderHistory()">
+                    <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+                    再読み込み
+                </button>
+            </div>
+        `;
+
     }
+}
 
     // ---- 注文送信 ----
     // 送信中は再入と画面変更を抑え、成功した場合だけかごを空にする。失敗時は入力を残して再試行できるようにする。
@@ -630,7 +783,14 @@ window.addEventListener('pagehide', saveCustomerState);
         updateGuestButtons();
     });
     document.querySelectorAll('[data-guest-count]').forEach(button => {
-        button.addEventListener('click', () => setGuestInput(button.dataset.guestCount));
+     button.addEventListener('click', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    showServingStatus = true;
+
+    showPage('view-history');
+});  
     });
     document.getElementById('guest-minus')?.addEventListener('click', () => {
         setGuestInput(Math.max(1, (parseGuestCount(document.getElementById('guest-count').value) ?? 2) - 1));
@@ -690,3 +850,239 @@ window.addEventListener('pagehide', saveCustomerState);
     window.submitOrder = submitOrder;
     window.callStaff = callStaff;
     window.showToast = showToast;
+    
+    // 注文した料理の提供状況を確認するボタンを追加
+ // お客様のテーブルで提供済みになった料理だけを表示する。
+async function showServedDishes() {
+    const requestedTable = tableNumber;
+
+    let modal = document.getElementById('customer-served-modal');
+
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'customer-served-modal';
+
+        modal.style.cssText = `
+            position: fixed;
+            inset: 0;
+            z-index: 99999;
+            background: rgba(0, 0, 0, 0.65);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        `;
+
+        modal.innerHTML = `
+            <div style="
+                background: #ffffff;
+                width: 100%;
+                max-width: 900px;
+                max-height: 85vh;
+                border-radius: 12px;
+                overflow: hidden;
+                display: flex;
+                flex-direction: column;
+            ">
+                <div style="
+                    background: #fff0d5;
+                    padding: 16px 20px;
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                ">
+                    <h2 style="margin:0; font-size:22px;">
+                        ✅ 提供済み料理一覧
+                    </h2>
+
+                    <button id="customer-served-close" type="button"
+                        style="
+                            background:#ffbd00;
+                            border:1px solid #333;
+                            border-radius:6px;
+                            padding:8px 18px;
+                            font-size:18px;
+                            font-weight:bold;
+                            cursor:pointer;
+                        ">
+                        閉じる ×
+                    </button>
+                </div>
+
+                <div id="customer-served-content"
+                    style="padding:20px; overflow:auto;">
+                    読み込み中...
+                </div>
+            </div>
+        `;
+
+        document.body.appendChild(modal);
+
+        document.getElementById('customer-served-close')
+            .addEventListener('click', () => modal.remove());
+    }
+
+    const content = document.getElementById('customer-served-content');
+    content.innerHTML = '読み込み中...';
+
+    try {
+        const orders = await window.oracleApi.getOrdersByTable(requestedTable);
+
+        if (requestedTable !== tableNumber) {
+            modal.remove();
+            return;
+        }
+
+        const servedItems = [];
+
+        (orders || []).forEach(order => {
+            (order.items || []).forEach(item => {
+                const status = String(item.cookStatus || '').toUpperCase();
+
+                const isServed =
+                    item.served === true ||
+                    status === 'FLOOR_PICKED' ||
+                    status === 'COMPLETED' ||
+                    status === 'DONE';
+
+                if (isServed) {
+                    servedItems.push({
+                        name: item.name,
+                        qty: Number(item.qty || 0),
+                        price: Number(item.price || 0),
+                        servedAt: item.servedAt
+                    });
+                }
+            });
+        });
+
+        if (servedItems.length === 0) {
+            content.innerHTML = `
+                <p style="text-align:center; padding:30px;">
+                    まだ提供済みの料理はありません。
+                </p>
+            `;
+            return;
+        }
+
+        content.innerHTML = `
+            <p style="font-weight:bold; margin-bottom:12px;">
+                提供済み：${servedItems.length}品
+            </p>
+
+            <table style="
+                width:100%;
+                border-collapse:collapse;
+                text-align:center;
+            ">
+                <thead>
+                    <tr style="background:#fff2c2;">
+                        <th style="padding:12px; border:1px solid #ccc;">料理</th>
+                        <th style="padding:12px; border:1px solid #ccc;">個数</th>
+                        <th style="padding:12px; border:1px solid #ccc;">金額</th>
+                        <th style="padding:12px; border:1px solid #ccc;">提供時間</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${servedItems.map(item => {
+                        let servedTime = '--:--';
+
+                        if (item.servedAt) {
+                            const date = new Date(item.servedAt);
+
+                            if (!Number.isNaN(date.getTime())) {
+                                servedTime = date.toLocaleTimeString('ja-JP', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit'
+                                });
+                            }
+                        }
+
+                        return `
+                            <tr>
+                                <td style="padding:12px; border:1px solid #ccc;">
+                                    ${escapeHtml(item.name || '')}
+                                </td>
+                                <td style="padding:12px; border:1px solid #ccc;">
+                                    ${item.qty}
+                                </td>
+                                <td style="padding:12px; border:1px solid #ccc;">
+                                    ¥${(item.price * item.qty).toLocaleString('ja-JP')}
+                                </td>
+                                <td style="padding:12px; border:1px solid #ccc;">
+                                    ${servedTime}
+                                </td>
+                            </tr>
+                        `;
+                    }).join('')}
+                </tbody>
+            </table>
+        `;
+
+    } catch (error) {
+        console.error(error);
+        content.innerHTML = `
+            <p style="color:red; text-align:center;">
+                提供済み料理の取得に失敗しました。
+            </p>
+        `;
+    }
+}   
+function addServingStatusButton() {
+
+    const tableChips = [
+        document.getElementById('table-chip'),
+        document.getElementById('table-chip2'),
+        document.getElementById('table-chip3')
+    ];
+
+    tableChips.forEach(chip => {
+
+        if (!chip) return;
+
+        // すでにボタンがある場合は追加しない
+        if (chip.parentElement.querySelector('.serving-status-button')) {
+            return;
+        }
+
+        const button = document.createElement('button');
+
+        button.type = 'button';
+        button.className = 'serving-status-button';
+        button.textContent = ' 提供状況を表示';
+        
+        button.style.marginLeft = '10px';
+button.style.padding = '9px 16px';
+button.style.border = '1px solid #ffffff';
+button.style.borderRadius = '10px';
+button.style.backgroundColor = '#ff8a00';
+button.style.color = '#ffffff';
+button.style.fontWeight = 'bold';
+button.style.cursor = 'pointer';
+button.style.fontSize = '14px';
+button.style.transition = '0.2s';
+
+        
+
+        // 注文履歴画面を表示
+       button.addEventListener('click', function (event) {
+    event.preventDefault();
+    event.stopPropagation();
+
+    // 注文履歴を再読み込みして提供状況を表示
+    showServedDishes();
+});
+
+        chip.insertAdjacentElement('afterend', button);
+    });
+}
+
+// 画面読み込み後にボタンを追加
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', addServingStatusButton);
+} else {
+    addServingStatusButton();
+}
+
+//test
