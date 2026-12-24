@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ja" xmlns:th="http://www.thymeleaf.org">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Loss@Void - 管理者ログイン</title>
+
+    <link rel="stylesheet"
+          href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #1b6075;
+            font-family: Arial, sans-serif;
+        }
+
+        .login-container {
+            width: 400px;
+            max-width: 90%;
+            background: white;
+            border-radius: 18px;
+            overflow: hidden;
+            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.25);
+        }
+
+        .login-header {
+            background: #bfe5f4;
+            color: #164b60;
+            text-align: center;
+            padding: 30px 20px;
+        }
+
+        .login-header i {
+            font-size: 45px;
+            margin-bottom: 12px;
+        }
+
+        .login-header h1 {
+            font-size: 27px;
+            margin-bottom: 8px;
+        }
+
+        .login-header p {
+            font-size: 15px;
+        }
+
+        .login-body {
+            padding: 35px 30px;
+        }
+
+        .input-group {
+            margin-bottom: 22px;
+        }
+
+        .input-group label {
+            display: block;
+            color: #164b60;
+            font-weight: bold;
+            margin-bottom: 9px;
+        }
+
+        .input-group input {
+            width: 100%;
+            padding: 13px;
+            border: 1px solid #b8cbd2;
+            border-radius: 8px;
+            font-size: 16px;
+            outline: none;
+        }
+
+        .input-group input:focus {
+            border-color: #1b718c;
+            box-shadow: 0 0 5px rgba(27, 113, 140, 0.3);
+        }
+
+        .login-button {
+            width: 100%;
+            padding: 14px;
+            background: #1b6075;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 17px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: 0.3s;
+        }
+
+        .login-button:hover {
+            background: #12495c;
+        }
+
+        .message {
+            margin-top: 18px;
+            text-align: center;
+            font-size: 14px;
+        }
+
+        .error {
+            color: #d93025;
+        }
+
+        .success {
+            color: #168044;
+        }
+
+        .login-footer {
+            background: #f1f7fa;
+            color: #55717d;
+            text-align: center;
+            padding: 15px;
+            font-size: 12px;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="login-container">
+
+        <div class="login-header">
+            <i class="fa-solid fa-user-tie"></i>
+          
+            <p>システム管理者ログイン</p>
+        </div>
+
+        <div class="login-body">
+
+            <form th:action="@{/login}" method="post">
+
+                <div class="input-group">
+                    <label>
+                        <i class="fa-solid fa-user"></i>
+                        ユーザー名
+                    </label>
+                    <input type="text" name="username"
+                           placeholder="ユーザー名を入力" required>
+                </div>
+
+                <div class="input-group">
+                    <label>
+                        <i class="fa-solid fa-lock"></i>
+                        パスワード
+                    </label>
+                    <input type="password" name="password"
+                           placeholder="パスワードを入力" required>
+                </div>
+
+                <button type="submit" class="login-button">
+                    <i class="fa-solid fa-right-to-bracket"></i>
+                    ログイン
+                </button>
+
+            </form>
+
+            <p class="message error" th:if="${param.error}">
+                ユーザー名またはパスワードが正しくありません。
+            </p>
+
+            <p class="message success" th:if="${param.logout}">
+                ログアウトしました。
+            </p>
+
+        </div>
+
+        <div class="login-footer">
+            
+        </div>
+
+    </div>
+
+</body>
+</html>
