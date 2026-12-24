@@ -23,6 +23,8 @@ test("the generated year-day workload is seeded, within business hours and indep
     const b = generateDay(0, snapshot.menus, snapshot.popularity);
     assert.deepEqual(a, b);
     assert.ok(a.orders.length > 0);
+    const pasta = a.orders.flatMap(o => o.items).filter(i => i.resource === "PASTA");
+    assert.ok(pasta.length > 0 && pasta.every(i => i.duration === 180));
     assert.ok(a.orders.every(order => order.arrival >= 0 && order.arrival < 43200));
     const x = simulateDay(a, fifo);
     const y = simulateDay(a, { rank: "long", align: 1, hold: 120, serve: "quality" });
@@ -61,9 +63,31 @@ test("holding can group a ticket but must not block an earlier ready dish foreve
 });
 
 test("each non-oven station uses its configured parallel capacity", () => {
-    const day = fixture(Array.from({ length: 4 }, (_, i) => dish(`pasta-${i}`, "PASTA", 180)));
+    const day = fixture(Array.from({ length: 5 }, (_, i) => dish(`pasta-${i}`, "PASTA", 180)));
     const starts = simulateDay(day, fifo, true).detailedOrders[0].items.map(item => item.startedAt).sort((a, b) => a - b);
-    assert.deepEqual(starts, [0, 0, 180, 180]);
+    assert.deepEqual(starts, [0, 0, 0, 0, 180]);
+});
+
+test("heated pasta sauces and saute share five IH burners while tarako needs no burner", () => {
+    const day = fixture([
+        ...Array.from({ length: 5 }, (_, i) => dish(`saute-${i}`, "IH", 90)),
+        { ...dish("carbonara", "PASTA", 180), needsSauceIH: true, sauceSeconds: 60 },
+        dish("tarako", "PASTA", 180)
+    ]);
+    const items = simulateDay(day, fifo, true).detailedOrders[0].items;
+    assert.equal(items.find(row => row.id === "tarako").startedAt, 0);
+    assert.equal(items.find(row => row.id === "carbonara").startedAt, 90);
+    assert.equal(items.find(row => row.id === "carbonara").readyAt, 270);
+});
+
+test("a sauce frees its burner while noodles remain in the basket", () => {
+    const day = fixture([
+        { ...dish("pasta", "PASTA", 180), needsSauceIH: true, sauceSeconds: 60 },
+        ...Array.from({ length: 5 }, (_, i) => dish(`saute-${i}`, "IH", 90))
+    ]);
+    const items = simulateDay(day, fifo, true).detailedOrders[0].items;
+    assert.equal(items[0].readyAt, 180);
+    assert.equal(items.at(-1).startedAt, 60);
 });
 
 test("separate tickets at the same table are not held as a single serving group", () => {

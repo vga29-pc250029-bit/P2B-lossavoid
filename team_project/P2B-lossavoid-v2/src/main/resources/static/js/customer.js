@@ -319,14 +319,41 @@ window.addEventListener('pagehide', saveCustomerState);
 
     // ---- 商品・アレルギー情報 ----
     // 表示対象のコードを保持し、前の商品への非同期応答が後から届いても現在の表示を上書きしない。
+    async function openInfoModal(code) {
+        const item = menuData[code];
+        if (!item) return;
+        infoModalCode = code;
+        document.getElementById('info-item-name').textContent = item.name;
+        document.getElementById('info-item-allergens').textContent = '公式情報を取得中...';
+        document.getElementById('info-match-note').textContent = '';
     // ---- 商品・アレルギー情報 ----
 // 商品の価格・説明・提供目安時間とアレルギー情報を表示する。
 async function openInfoModal(code) {
     const item = menuData[code];
     if (!item) return;
 
+        const photo = document.getElementById('info-item-photo');
+        photo.replaceChildren();
+        const image = document.createElement('img');
+        image.src = item.imageUrl;
+        image.alt = item.name;
+        image.onerror = () => { photo.textContent = item.icon || '🍴'; };
+        photo.appendChild(image);
+        document.getElementById('info-overlay').classList.add('show');
     infoModalCode = code;
 
+        try {
+            await loadOfficialAllergyData();
+            if (infoModalCode !== code) return;
+            const match = findOfficialAllergyMenu(item.name);
+            if (!match) {
+                document.getElementById('info-item-allergens').textContent = '公式サイトで一致する商品を確認できませんでした';
+                document.getElementById('info-match-note').textContent = '誤表示を避けるため、アレルゲンの自動推測は行っていません。';
+                return;
+            }
+            const allergens = getOfficialAllergenNames(match.item);
+            document.getElementById('info-item-allergens').textContent = allergens.length ? allergens.join('・') : '主要アレルゲン該当なし';
+            document.getElementById('info-match-note').textContent = match.exact
     // 商品名
     document.getElementById('info-item-name').textContent = item.name;
 
@@ -390,6 +417,10 @@ async function openInfoModal(code) {
             match.exact
                 ? 'サイゼリヤ公式サイトの商品情報'
                 : `公式サイト上の商品名：${match.item.name}`;
+        } catch (error) {
+            if (infoModalCode !== code) return;
+            const fallback = Array.isArray(item.allergens) ? item.allergens.filter(Boolean) : [];
+            document.getElementById('info-item-allergens').textContent = fallback.length
 
     } catch (error) {
         if (infoModalCode !== code) return;
@@ -402,6 +433,7 @@ async function openInfoModal(code) {
             fallback.length
                 ? fallback.join('・')
                 : '公式情報を取得できませんでした';
+            document.getElementById('info-match-note').textContent = fallback.length
 
         document.getElementById('info-match-note').textContent =
             fallback.length
@@ -546,6 +578,10 @@ async function openInfoModal(code) {
     }
 
     // ---- 注文履歴 ----
+    function historyLineTotal(item) {
+        const price = Number(item.price);
+        const qty = Number(item.qty);
+        return Number.isFinite(price) && Number.isFinite(qty) ? Math.max(0, price) * Math.max(0, qty) : 0;
 
 function historyLineTotal(item) {
     const price = Number(item.price);
@@ -562,9 +598,61 @@ function getServingStatus(item) {
         return '提供済み';
     }
 
+    async function renderHistory() {
+        if (!document.getElementById('orderContainer')) return;
+        const container = document.getElementById('orderContainer');
+        const emptyMsg = document.getElementById('history-empty');
+        const summary = document.getElementById('history-summary');
+        container.innerHTML = '<div class="empty-result" role="status">注文履歴を読み込み中...</div>';
+        emptyMsg.classList.add('hidden');
+        summary.classList.add('hidden');
+        const requestedTable = tableNumber;
     if (item.cookStatus === 'KITCHEN_READY') {
         return '調理完了・提供待ち';
     }
+
+
+
+
+
+
+
+
+
+
+
+
+        try {
+            const orders = await window.oracleApi.getOrdersByTable(requestedTable);
+            if (requestedTable !== tableNumber) return;
+            if (!Array.isArray(orders)) throw new Error('Invalid order history response');
+            container.innerHTML = '';
+            if (orders.length === 0) {
+                emptyMsg.classList.remove('hidden');
+                return;
+            }
+            orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+            const ticketTotals = orders.map(order => (order.items || []).reduce(
+                (sum, item) => sum + historyLineTotal(item), 0));
+            const cumulativeTotal = ticketTotals.reduce((sum, total) => sum + total, 0);
+            const ticketsHtml = orders.map((order, index) => {
+                const createdAt = new Date(order.createdAt);
+                const time = Number.isNaN(createdAt.getTime()) ? '--:--' : createdAt.toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+                const count = parseGuestCount(order.guestCount);
+                const rows = (order.items || []).map(item => {
+                    return `<div class="history-item-row"><span>${escapeHtml(item.name)} × ${Number(item.qty)}</span><span>${historyLineTotal(item).toLocaleString('ja-JP')}円</span></div>`;
+                }).join('');
+                return `<div class="history-card">
+                    <div class="h-time"><i class="fa-regular fa-clock"></i> ${time}${count === null ? '' : ` ・ ${count}名`}</div>
+
+
+
+
+
+
+
+
+
 
     if (item.cookStatus === 'COOKING') {
         return '調理中';
@@ -661,6 +749,23 @@ async function renderHistory(showStatus = showServingStatus) {
                     </div>
 
                     ${rows}
+                    <div class="history-ticket-total"><span>この伝票の合計</span><strong>${ticketTotals[index].toLocaleString('ja-JP')}円</strong></div>
+                </div>`;
+            }).join('');
+            container.innerHTML = ticketsHtml;
+            document.getElementById('history-ticket-count').textContent = `${orders.length}件の合計`;
+            document.getElementById('history-total-amount').textContent = `${cumulativeTotal.toLocaleString('ja-JP')}円`;
+            summary.classList.remove('hidden');
+        } catch (e) {
+            if (requestedTable !== tableNumber) return;
+            console.error(e);
+            container.innerHTML = '<div class="empty-result" role="alert">履歴の取得に失敗しました<button type="button" class="menu-retry" onclick="renderHistory()"><i class="fa-solid fa-rotate-right" aria-hidden="true"></i> 再読み込み</button></div>';
+        }
+
+
+
+
+
 
                     <div class="history-ticket-total">
                         <span>この伝票の合計</span>
@@ -783,6 +888,7 @@ async function renderHistory(showStatus = showServingStatus) {
         updateGuestButtons();
     });
     document.querySelectorAll('[data-guest-count]').forEach(button => {
+        button.addEventListener('click', () => setGuestInput(button.dataset.guestCount));
      button.addEventListener('click', function (event) {
     event.preventDefault();
     event.stopPropagation();

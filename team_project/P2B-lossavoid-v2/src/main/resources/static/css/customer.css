@@ -61,7 +61,10 @@
             font-size: 1.3rem;
             font-weight: bold;
 
+            color: #ffa700;
+
             color: #ff7800;
+
             background: white;
         }
         .qty-btn:active { background: #e8f5e9; }
@@ -391,9 +394,19 @@
         .history-summary b { font-size: 21px; white-space: nowrap; }
         .history-card { border: 1px solid #e5e5e5; border-radius: 12px; padding: 12px; margin-bottom: 10px; background: #fafafa; }
         .history-card .h-time { font-size: 12px; color: #888; margin-bottom: 6px; display: flex; align-items: center; gap: 5px; }
-        .history-item-row { display: flex; justify-content: space-between; font-size: 13.5px; padding: 3px 0; }
+        .history-item-row {
+            display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+            align-items: center; column-gap: 8px; font-size: 13.5px; padding: 3px 0;
+        }
         .history-item-row span:first-child { min-width: 0; overflow-wrap: anywhere; }
-        .history-item-row span:last-child { flex-shrink: 0; padding-left: 10px; }
+        .history-status {
+            display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+            min-width: 78px; padding: 2px 6px; border-radius: 5px; white-space: nowrap;
+            font-size: 12px; line-height: 1.5; font-weight: 700;
+            color: #525b64; background: #edf0f2;
+        }
+        .history-status.is-served { color: #19682f; background: #e0f3e5; }
+        .history-price { min-width: 4em; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
         .history-ticket-total {
             display: flex; align-items: center; justify-content: space-between; gap: 8px;
             margin-top: 8px; padding-top: 8px; border-top: 1px solid #e1e6e1;

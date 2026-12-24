@@ -69,13 +69,17 @@ test('sheet two-pass mains include a 30-second plating gap', () => {
     assert.equal(recipe('2417').trayUnits, 1);
 });
 
-test('pasta sauce and noodle share the same 60-second timetable window', () => {
+test('every pasta boils for 180 seconds with a parallel 60-second sauce when needed', () => {
     for (const code of ['2301', '2303', '2304', '2305', '2306', '2310', '2316',
         '2317', '2318', '2320', '2321', '2325', '2328']) {
         const result = recipe(code);
         assert.equal(result.resource, 'PASTA', code);
-        assert.equal(result.durationSeconds, 60, code);
+        assert.equal(result.durationSeconds, 180, code);
+        assert.equal(result.steps.find(step => step.id === 'noodle-heat').durationSeconds, 180, code);
+        assert.match(result.resourceLabel, /麺3:00/, code);
         const sauce = result.steps.find(step => step.id === 'sauce-heat');
+        assert.equal(sauce?.durationSeconds ?? 0, ['2301', '2320'].includes(code) ? 0 : 60, code);
+        assert.equal(result.sauceSeconds, sauce?.durationSeconds ?? 0, code);
         if (sauce) assert.deepEqual(sauce.dependsOn, ['noodle-in'], code);
         assert.deepEqual(result.steps.find(step => step.id === 'noodle-out').dependsOn,
             sauce ? ['noodle-heat', 'sauce-heat'] : ['noodle-heat'], code);
@@ -91,7 +95,8 @@ test('doria, mixed grill and salad appear in that order while hot dishes start t
         orderItem('1209', 'salad')
     ], { nowMs: NOW });
     assert.deepEqual(plan.items.map(item => item.itemId), ['doria', 'grill', 'salad']);
-    assert.deepEqual(plan.items.map(item => item.scheduleStartSeconds), [0, 0, 147]);
+    // 準備20秒の下段2皿と、準備10秒＋同期待機上限20秒のサラダ。
+    assert.deepEqual(plan.items.map(item => item.scheduleStartSeconds), [20, 20, 30]);
     assert.deepEqual(plan.items.slice(0, 2).map(item => item.recipe.resource),
         ['OVEN_LOWER', 'OVEN_LOWER']);
 });

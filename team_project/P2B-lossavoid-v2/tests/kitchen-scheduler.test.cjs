@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { performance } = require('node:perf_hooks');
 const {
-    resolveRecipe, scheduleKitchenItems, episodeKey, workPriority, cookingStage, cookingWave,
+    resolveRecipe, scheduleKitchenItems, episodeKey, workPriority, cookingStage, cookingWave, STATION_CAPACITY,
     officialCookMethod, assignWorkGroups
 } = require('../src/main/resources/static/kitchen-scheduler.js');
 
@@ -43,6 +43,8 @@ test('shows compact chicken workflows without changing oven durations', () => {
     for (const [code, name] of [['2402', '若鶏のディアボラ風'], ['2404', '柔らかチキンのチーズ焼き']]) {
         const recipe = resolveRecipe(item({ code, name, cookTime: 3 }));
         assert.equal(recipe.durationSeconds, 180);
+        assert.match(recipe.steps[0].instruction, /検証用チキン/);
+        assert.doesNotMatch(recipe.steps[0].instruction, /焼き置き/);
         assert.equal(recipe.steps.length, 3);
         assert.equal(recipe.steps[1].id, 'oven-cycle');
         assert.equal(recipe.steps[1].durationSeconds, 180);
@@ -72,15 +74,17 @@ test('waits 10 to 20 seconds for dish preparation before the first cook-in', () 
     assert.ok(result.items.every(value => value.scheduleStartSeconds >= value.preparationLeadSeconds));
 });
 
-test('does not start a chicken plate before its baked stock is expected to be ready', () => {
+test('cooks chicken plates directly for three minutes without baked stock', () => {
     const result = scheduleKitchenItems([
         item({
-            itemId: 'waiting-chicken', code: '2402', name: '若鶏のディアボラ風',
-            cookTime: 3, notBeforeSeconds: 560
+            itemId: 'direct-chicken', code: '2402', name: '若鶏のディアボラ風', cookTime: 3
         })
     ], { nowMs: NOW });
+    const chicken = result.items[0];
 
-    assert.ok(result.items[0].scheduleStartSeconds >= 560);
+    assert.equal(chicken.recipe.durationSeconds, 180);
+    assert.equal(chicken.scheduleFinishSeconds - chicken.scheduleStartSeconds, 180);
+    assert.equal(chicken.officialCookMethod.sequence, 3);
 });
 
 test('keeps system chicken on a continuous lower-six then upper-three minute chain under load', () => {
@@ -159,8 +163,8 @@ test('starts short dishes promptly instead of holding them for the long dish in 
     assert.equal(byId.get('pasta').scheduleStartSeconds, 30);
     assert.equal(byId.get('lower').scheduleFinishSeconds, 350);
     assert.equal(byId.get('upper').scheduleFinishSeconds, 225);
-    assert.equal(byId.get('pasta').scheduleFinishSeconds, 90);
-    assert.equal(result.syncSpreadSeconds, 260);
+    assert.equal(byId.get('pasta').scheduleFinishSeconds, 210);
+    assert.equal(result.syncSpreadSeconds, 140);
     assert.equal(result.exact, true);
     assert.equal(result.assumptions.syncAlignment, 0.7);
     assert.equal(result.assumptions.maxSynchronizationHoldSeconds, 20);
@@ -184,7 +188,7 @@ test('starts both dorias before the salad and keeps distinct tickets at one tabl
 });
 
 test('classifies dishes by the eight training stages', () => {
-    assert.equal(workPriority(item({ code: '2402', menuCategory: 'meat' })), 1);
+    assert.equal(workPriority(item({ code: '2402', menuCategory: 'meat' })), 8);
     assert.equal(workPriority(item({ code: '1401' })), 2);
     assert.equal(workPriority(item({ code: '1209', menuCategory: 'appetizer' })), 2);
     assert.equal(workPriority(item({ code: '2110', menuCategory: 'doria' })), 3);
@@ -199,7 +203,7 @@ test('classifies dishes by the eight training stages', () => {
 
 test('collapses the training stages into six launch waves and keeps dedicated stations parallel', () => {
     assert.deepEqual(cookingWave(item({ code: '2402' })),
-        { sequence: 1, label: '時間のかかる肉料理', parallel: false });
+        { sequence: 6, label: 'ピザ・パン／上段1周の肉料理', parallel: false });
     assert.deepEqual(cookingWave(item({ code: '1401' })),
         { sequence: 2, label: '下段の前菜', parallel: false });
     assert.deepEqual(cookingWave(item({ code: '2418' })),
@@ -223,6 +227,8 @@ test('classifies oven work by the official three-step cook method', () => {
         { sequence: 2, label: '上段2周', parallel: false });
     assert.deepEqual(officialCookMethod(item({ code: '2206' })),
         { sequence: 3, label: '上段1周', parallel: false });
+    assert.deepEqual(officialCookMethod(item({ code: '2402' })),
+        { sequence: 3, label: '上段1周', parallel: false });
     assert.deepEqual(officialCookMethod(item({ code: '2305', station: 'heat' })),
         { sequence: 0, label: '別設備で並行', parallel: true });
 });
@@ -244,24 +250,21 @@ test('adds a short launch gap only between official cook-method bands that exist
 
 test('keeps official oven order across different three-to-five-ticket work groups', () => {
     const input = [
-        item({ orderId: 'A', itemId: 'pizza-a', table: '01', createdAtMs: NOW - 6000, code: '2206' }),
-        item({ orderId: 'B', itemId: 'pizza-b', table: '02', createdAtMs: NOW - 5000, code: '2206' }),
-        item({ orderId: 'C', itemId: 'pizza-c', table: '03', createdAtMs: NOW - 4000, code: '2206' }),
-        item({ orderId: 'D', itemId: 'one-pass-chicken', table: '04', createdAtMs: NOW - 3000, code: '2402' }),
-        item({ orderId: 'E', itemId: 'two-pass-meat', table: '05', createdAtMs: NOW - 2000, code: '2407' }),
-        item({ orderId: 'F', itemId: 'pizza-f', table: '06', createdAtMs: NOW - 1000, code: '2206' })
+        item({ orderId: 'A', itemId: 'pizza-a', table: '01', createdAtMs: NOW - 300000, code: '2206' }),
+        item({ orderId: 'B', itemId: 'pizza-b', table: '02', createdAtMs: NOW - 299000, code: '2206' }),
+        item({ orderId: 'C', itemId: 'pizza-c', table: '03', createdAtMs: NOW - 298000, code: '2206' }),
+        item({ orderId: 'D', itemId: 'pizza-d', table: '04', createdAtMs: NOW - 297000, code: '2206' }),
+        item({ orderId: 'E', itemId: 'two-pass-meat', table: '05', createdAtMs: NOW, code: '2407' }),
+        item({ orderId: 'F', itemId: 'pizza-f', table: '06', createdAtMs: NOW, code: '2206' })
     ];
     const result = scheduleKitchenItems(input, { nowMs: NOW });
     const byId = new Map(result.items.map(value => [value.itemId, value]));
-    const longChicken = byId.get('one-pass-chicken');
     const twoPass = byId.get('two-pass-meat');
     const firstPizzaStart = Math.min(...result.items
         .filter(value => value.code === '2206').map(value => value.scheduleStartSeconds));
 
-    assert.equal(longChicken.officialCookMethod.sequence, 1);
     assert.equal(twoPass.officialCookMethod.sequence, 2);
-    assert.equal(longChicken.workGroupNumber, 2);
-    assert.ok(longChicken.scheduleStartSeconds <= twoPass.scheduleStartSeconds);
+    assert.equal(twoPass.workGroupNumber, 2);
     assert.ok(twoPass.scheduleStartSeconds <= firstPizzaStart);
     assert.equal(result.assumptions.cookMethodPolicy,
         'official-6min-then-upper-two-pass-then-upper-one-pass');
@@ -490,11 +493,12 @@ test('schedules lamb as a two-pass single-tray upper-oven dish', () => {
     assert.equal(lamb.scheduleFinishSeconds, 410);
 });
 
-test('maps peak chicken finishing and two-pass hamburgers explicitly', () => {
+test('maps direct three-minute chicken and two-pass hamburgers explicitly', () => {
     const chicken = resolveRecipe(item({ code: '2402', name: '若鶏のディアボラ風', menuCategory: 'meat' }));
     const hamburger = resolveRecipe(item({ code: '2406', name: 'ハンバーグステーキ', menuCategory: 'meat', cookTime: 6 }));
     assert.equal(chicken.durationSeconds, 180);
-    assert.match(chicken.instruction, /焼き置きチキン/);
+    assert.match(chicken.instruction, /検証用チキン/);
+    assert.doesNotMatch(chicken.instruction, /焼き置き/);
     assert.equal(hamburger.durationSeconds, 390);
     assert.equal(hamburger.passes, 2);
 });
@@ -752,10 +756,11 @@ test('rejects fixed reservations that exceed lanes or violate feed pitch', () =>
     }), /投入間隔/);
 });
 
-test('models pasta as one-minute noodle and sauce work in parallel', () => {
+test('models three-minute noodles and one-minute sauce in parallel', () => {
     const pasta = resolveRecipe(item({ code: '2303', name: 'ペペロンチーノ', menuCategory: 'pasta', station: 'heat' }));
     assert.equal(pasta.resource, 'PASTA');
-    assert.equal(pasta.durationSeconds, 60);
+    assert.equal(pasta.durationSeconds, 180);
+    assert.equal(pasta.sauceSeconds, 60);
     assert.match(pasta.instruction, /並行/);
 });
 
@@ -944,8 +949,10 @@ test('adaptive ordering improves the thirty-ticket quantity case without extendi
             code, cookTime: /^21|^14(0[1257]|10|52)/.test(code) ? 6 :
                 (/^12|^14(06|13|17|22)/.test(code) ? 2 : 3)
         })));
-    const adaptive = scheduleKitchenItems(input, { nowMs: NOW, priorityStrategy: 'adaptive' });
-    const arrival = scheduleKitchenItems(input, { nowMs: NOW, orderingStrategy: 'arrival' });
+    // 既存のオーブン順比較は、麺20皿が待たない従来条件で再現する。
+    const stationCapacity = { PASTA: 20, IH: 20 };
+    const adaptive = scheduleKitchenItems(input, { nowMs: NOW, priorityStrategy: 'adaptive', stationCapacity });
+    const arrival = scheduleKitchenItems(input, { nowMs: NOW, orderingStrategy: 'arrival', stationCapacity });
     const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
     const first = plan => mean(Object.values(plan.firstDishSecondsByOrder));
     const last = plan => mean(Object.values(plan.lastDishSecondsByOrder));
@@ -955,10 +962,20 @@ test('adaptive ordering improves the thirty-ticket quantity case without extendi
     };
     assert.equal(adaptive.items.length, 88);
     assert.ok(last(adaptive) < last(arrival));
-    assert.ok(first(adaptive) <= 375);
+    // 30伝票中7伝票はパスタのみ。1分から3分に修正した分だけ初品の物理的下限が上がる。
+    assert.ok(first(adaptive) <= 375 + 7 * 120 / 30);
     assert.ok(p95(adaptive) <= p95(arrival));
     assert.ok(adaptive.assumptions.adaptiveCandidates >= 3);
-    assert.equal(adaptive.assumptions.adaptiveFirstBiteGuardSeconds, 375);
+    assert.equal(adaptive.assumptions.adaptiveFirstBiteGuardSeconds, Math.round(Math.max(375, first(arrival))));
+    // 同じ88皿を店舗の初期設定（テボ4個・IH5口）でも比較する。
+    const configured = { nowMs: NOW, stationCapacity: STATION_CAPACITY };
+    const kitchen = scheduleKitchenItems(input, { ...configured, priorityStrategy: 'adaptive' });
+    const fifo = scheduleKitchenItems(input, { ...configured, orderingStrategy: 'arrival' });
+    assert.ok(last(kitchen) <= last(fifo));
+    const noodles = kitchen.items.filter(row => row.recipe.resource === 'PASTA');
+    assert.equal(noodles.length, 20);
+    assert.equal(noodles.filter(row => row.scheduleStartSeconds === noodles[0].scheduleStartSeconds).length, 4);
+    assert.ok(noodles.at(-1).scheduleFinishSeconds >= noodles[0].scheduleStartSeconds + 5 * 180);
 });
 
 test('adaptive ordering remains within the kitchen main-thread budget for 120 pending dishes', () => {

@@ -408,7 +408,7 @@
         .home-header .htitle i { margin: 0 6px; }
         .home-body {
             flex: 1;
-            overflow: hidden;
+            overflow-y: auto;
             padding: 30px 20px;
             width: 100%;
             max-width: 760px;
@@ -446,6 +446,46 @@
             display: flex; align-items: center; justify-content: center;
             gap: 10px;
         }
+        #equipment-open {
+            width: 100%; margin-top: 18px; padding: 16px 20px; border-radius: 8px;
+            display: flex; align-items: center; gap: 16px; text-align: left;
+            background: #1a6985; box-shadow: 0 3px 8px rgba(0,0,0,.18);
+            color: white; font-size: 18px; font-weight: 800;
+        }
+        #equipment-open:hover { background: #14536b; }
+        #equipment-open i:first-child { font-size: 26px; }
+        #equipment-open i:last-child { margin-left: auto; }
+        #equipment-summary { display: block; color: #d3f1fc; font-weight: 500; font-size: 14px; }
+        #equipment-dialog {
+            width: min(420px, calc(100% - 24px)); max-height: calc(100dvh - 24px);
+            margin: auto; padding: 0; border: none; border-radius: 8px; color: #123e50;
+            background: white; box-shadow: 0 12px 40px #07263344;
+        }
+        #equipment-dialog::backdrop { background: rgba(5, 30, 42, .58); }
+        #equipment-form header, #equipment-form footer, .equipment-line, .equipment-stepper {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        }
+        #equipment-form header { background: #bfe3f5; padding: 18px; flex-wrap: wrap; font-size: 14px; }
+        #equipment-title { font-size: 20px; font-weight: 800; }
+        #equipment-form fieldset { border: 0; min-width: 0; padding: 0 16px; }
+        .equipment-line { padding: 16px 0; flex-wrap: wrap; font-weight: 700; }
+        .equipment-line + .equipment-line { border-top: 1px solid #dce6eb; }
+        .equipment-stepper { margin-left: auto; }
+        #equipment-form button {
+            background: #e6f3fa; color: #115979; min-width: 44px; height: 44px;
+            border-radius: 6px; font-weight: 700; cursor: pointer;
+        }
+        #equipment-form button:disabled { opacity: .45; cursor: default; }
+        .equipment-stepper input {
+            appearance: textfield; width: 52px; height: 44px; font-size: 22px; text-align: center;
+            border-radius: 5px; border: 1px solid #adc2cc; background: white;
+        }
+        .equipment-stepper input::-webkit-inner-spin-button,
+        .equipment-stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+        #equipment-status { padding: 0 16px; font-size: 14px; color: #aa2d26; }
+        #equipment-form footer { padding: 12px 16px 16px; }
+        #equipment-form footer button { flex: 1; }
+        #equipment-form #equipment-save { background: #1465b8; color: white; }
         @media (max-width: 360px) {
             .home-header .htitle { font-size: 19px; }
             .home-header .htitle i { margin: 0 3px; }

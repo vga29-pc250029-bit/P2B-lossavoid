@@ -10,6 +10,8 @@
           th:href="@{/images/favicon.ico}"/>
 
     <meta content="/" name="app-root" th:content="@{/}"/>
+    <meta name="_csrf" th:content="${_csrf.token}"/>
+    <meta name="_csrf_header" th:content="${_csrf.headerName}"/>
 
     <script src="/js/app-path.js"
             th:src="@{/js/app-path.js}"></script>
@@ -21,9 +23,9 @@
 
     <title>キッチンディスプレイ</title>
 
-    <link href="/css/kitchen.css?v=kds-work-wave-1"
+    <link href="/css/kitchen.css?v=blocks-1"
           rel="stylesheet"
-          th:href="@{/css/kitchen.css(v='kds-work-wave-1')}"/>
+          th:href="@{/css/kitchen.css(v='blocks-1')}"/>
 
 </head>
 
@@ -105,18 +107,9 @@
         </span>
 
         <!-- Kitchenからログアウトする -->
-        <form th:action="@{/logout}"
+        <form th:action="@{/kitchen/logout}"
               method="post"
               style="display:inline-block; margin-left:10px;">
-
-            <input type="hidden"
-                   name="logoutType"
-                   value="kitchen">
-
-            <!-- CSRF対策 -->
-            <input type="hidden"
-                   th:name="${_csrf.parameterName}"
-                   th:value="${_csrf.token}">
 
             <button type="submit" class="btn-logout">
                 ログアウト
@@ -237,22 +230,21 @@
 
 <!-- API共通処理を先に読み込み、その後に画面操作を初期化する -->
 
-<script src="/oracle-spring-api-client.js?v=kds-chicken-2"
-        th:src="@{/oracle-spring-api-client.js(v='kds-chicken-2')}">
+<script src="/oracle-spring-api-client.js?v=csrf-1"
+        th:src="@{/oracle-spring-api-client.js(v='csrf-1')}">
 </script>
 
 <script src="/js/kitchen-clock.js"
         th:src="@{/js/kitchen-clock.js}">
 </script>
 
-<script src="/kitchen-scheduler.js?v=kds-sync-cap-1"
-        th:src="@{/kitchen-scheduler.js(v='kds-sync-cap-1')}">
+<script src="/kitchen-scheduler.js?v=blocks-1"
+        th:src="@{/kitchen-scheduler.js(v='blocks-1')}">
 </script>
 
-<script src="/js/kitchen.js?v=kds-sync-cap-1"
-        th:src="@{/js/kitchen.js(v='kds-sync-cap-1')}"
+<script src="/js/kitchen.js?v=blocks-1"
+        th:src="@{/js/kitchen.js(v='blocks-1')}"
         type="module">
 </script>
-
 </body>
 </html>

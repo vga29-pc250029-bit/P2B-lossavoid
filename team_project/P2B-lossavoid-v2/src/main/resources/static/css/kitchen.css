@@ -287,6 +287,12 @@ button, select { font-family: inherit; }
 
 .workflow-section h2 span { color: #5f6b76; font-size: 13px; }
 
+.plan-block-divider {
+    margin: 8px 0;
+    border: 0;
+    border-top: 4px solid #000;
+}
+
 .workflow-row {
     display: grid;
     grid-template-columns: 100px minmax(0, 1fr) 100px;

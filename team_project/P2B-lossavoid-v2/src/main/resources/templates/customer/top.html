@@ -5,6 +5,8 @@
 <head>
     <link rel="icon" href="/images/favicon.ico" th:href="@{/images/favicon.ico}"/>
     <meta content="/" name="app-root" th:content="@{/}"/>
+    <meta name="_csrf" th:content="${_csrf.token}"/>
+    <meta name="_csrf_header" th:content="${_csrf.headerName}"/>
     <script src="/js/app-path.js" th:src="@{/js/app-path.js}"></script>
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" name="viewport"/>
@@ -28,7 +30,7 @@
     </div>
 
     <!-- ログアウト -->
-    <form th:action="@{/logout}" method="post"
+    <form th:action="@{/admin/logout}" method="post"
           style="position: absolute; right: 30px; top: 50%; transform: translateY(-50%);">
 
         <button type="submit">
@@ -65,6 +67,44 @@
     <div aria-hidden="true" class="home-footer"></div>
 
 </div>
+<button type="button" id="equipment-open" aria-haspopup="dialog">
+    <i class="fa-solid fa-gear" aria-hidden="true"></i>
+    <span>厨房設備設定<small id="equipment-summary"></small></span>
+    <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+</button>
+<dialog id="equipment-dialog" aria-labelledby="equipment-title">
+    <form id="equipment-form">
+        <header>
+            <h2 id="equipment-title">厨房設備設定</h2>
+            <span id="equipment-store"></span>
+        </header>
+        <fieldset disabled="disabled">
+            <div class="equipment-line">
+                <label for="tebo-count">テボ</label>
+                <div class="equipment-stepper">
+                    <button type="button" data-step="-1" aria-label="テボを減らす"><i class="fa-solid fa-minus"></i></button>
+                    <input id="tebo-count" type="number" inputmode="numeric" min="1" max="99" step="1" required="required"/>
+                    <span>個</span>
+                    <button type="button" data-step="1" aria-label="テボを増やす"><i class="fa-solid fa-plus"></i></button>
+                </div>
+            </div>
+            <div class="equipment-line">
+                <label for="ih-count">IHコンロ</label>
+                <div class="equipment-stepper">
+                    <button type="button" data-step="-1" aria-label="IHコンロを減らす"><i class="fa-solid fa-minus"></i></button>
+                    <input id="ih-count" type="number" inputmode="numeric" min="1" max="99" step="1" required="required"/>
+                    <span>口</span>
+                    <button type="button" data-step="1" aria-label="IHコンロを増やす"><i class="fa-solid fa-plus"></i></button>
+                </div>
+            </div>
+        </fieldset>
+        <p id="equipment-status" role="status"></p>
+        <footer>
+            <button type="button" id="equipment-close">キャンセル</button>
+            <button type="submit" id="equipment-save" disabled="disabled">保存</button>
+        </footer>
+    </form>
+</dialog>
 
 <div class="grid grid-cols-2 border-t border-gray-300 bg-white footer-nav hidden" id="footer-nav">
 
@@ -112,8 +152,9 @@
 </div>
 
 <!-- API共通処理を先に読み込み、その後に画面ごとの操作を初期化する。 -->
-<script src="/oracle-spring-api-client.js" th:src="@{/oracle-spring-api-client.js}"></script>
+<script src="/oracle-spring-api-client.js?v=csrf-1" th:src="@{/oracle-spring-api-client.js(v='csrf-1')}"></script>
 <script src="/js/admin.js" th:src="@{/js/admin.js}"></script>
+<script src="/js/kitchen-equipment.js" th:src="@{/js/kitchen-equipment.js}"></script>
 
 </body>
 </html>
